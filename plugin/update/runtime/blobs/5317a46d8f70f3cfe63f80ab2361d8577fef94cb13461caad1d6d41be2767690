@@ -1,0 +1,366 @@
+"""Private, UI-independent World TV playback and EPG contracts.
+Resolver and close run in a worker. UI only consumes typed handles/polls.
+No receiver navigation, old screen, local config read, or implicit playback.
+"""
+from dataclasses import dataclass, field
+from threading import Lock, Event, Thread
+from time import monotonic, time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+from pathlib import Path
+from hashlib import sha256
+from .worldtv_library import saved
+from .model import MediaSource
+from .worldtv import resolve
+from .worldtv_vendor import (camera_live_sources,hls_session,mjpeg,media_sources,
+    partner_stations,seznam_live,kosice_reports,source_preferences,epg_country,epg_map,stvr,ct_live)
+from .worldtv_vendor.preview_hls import public_addresses,PublicFetch
+
+def check(stop):
+    if stop.is_set():raise InterruptedError('Cancelled')
+
+@dataclass(frozen=True)
+class Choice:
+    id:str
+    label:str
+
+@dataclass(frozen=True)
+class Frame:
+    jpeg:bytes=field(repr=False)
+    dimensions:tuple
+
+class FrameFeed:
+    """Single bounded newest-frame mailbox, worker never touches UI controls."""
+    def __init__(self,url,fetch=mjpeg.fetch_frames):
+        mjpeg.camera_url(url)
+        self.stop=Event();self.lock=Lock();self.frame=None;self.serial=0;self.failed=False
+        def emit(packet):
+            raw,dims=packet
+            if self.stop.is_set():return
+            with self.lock:
+                self.frame=Frame(raw,dims);self.serial+=1
+        def run():
+            try:fetch(url,self.stop,emit)
+            except Exception:
+                with self.lock:self.failed=not self.stop.is_set()
+        self.thread=Thread(target=run,daemon=True,name='warder-world-camera')
+        self.thread.start()
+    def poll(self):
+        with self.lock:return self.serial,self.frame,self.failed
+    def close(self):
+        self.stop.set()
+        with self.lock:self.frame=None
+
+class ProviderStill:
+    """One exact original provider JPEG. Not a recording or a live camera."""
+    def __init__(self,url,stop,fetch=None):
+        if not isinstance(url,stvr.StvrPlaceholder):raise ValueError('Not a provider placeholder')
+        request=fetch or PublicFetch(host_allowed=lambda h:h==stvr.ORIGIN,redirects=False)
+        effective,raw=request(url,mjpeg.MAX_FRAME,stop)
+        if effective!=url:raise ValueError('Unexpected provider image')
+        check(stop)
+        self.frame=Frame(raw,mjpeg.jpeg_dimensions(raw))
+    def poll(self):return 1,self.frame,False
+    def close(self):self.frame=None
+
+@dataclass
+class Prepared:
+    """Only trusted owner consumes private native source or frame mailbox.
+    Close once at tune, cancel, failure or exit; do not log payload.
+    """
+    choice:Choice
+    source:MediaSource=field(default=None,repr=False)
+    frames:FrameFeed=field(default=None,repr=False)
+    owner:object=field(default=None,repr=False)
+    report_sequence:tuple=field(default=(),repr=False)
+    _closed:bool=field(default=False,repr=False)
+    def close(self):
+        if self._closed:return
+        self._closed=True
+        if self.frames:self.frames.close()
+        if self.owner:self.owner.close()
+
+class PlaybackPlan:
+    def __init__(self,row,memory=None):
+        self.row=row;self.memory=memory
+        m=row[3];self._entries={}
+        if m.get('partner_source'):
+            choices=partner_stations.station_sources(row)
+            preferred=memory.choice((row[0],m.get('country')),choices) if memory and callable(getattr(memory,'choice',None)) else None
+            preferred=preferred or m.get('partner_preferred')
+            ids=tuple(choices)
+            if preferred in ids:ids=(preferred,)+tuple(i for i in ids if i!=preferred)
+            for i,sid in enumerate(ids,1):self._entries['partner:'+sid]=(Choice('partner:'+sid,'Zdroj '+str(i)),'partner',sid)
+            # Keep the existing provider order/default. Official typed media
+            # alternatives on the same station become native retry choices,
+            # not a replacement or a preflight request.
+            if not m.get('camera') and m.get('media_sources'):
+                for i,(kind,url) in enumerate(media_sources.sources(row),1):
+                    if kind in ('hls','ts','mp4','dash'):
+                        self._add('media:'+str(i),media_sources.KINDS[kind],kind,url)
+        elif m.get(hls_session.TV_SESSION_FLAG):self._add('session','HLS','session',row[2])
+        elif m.get('camera_page'):self._add('camera','Webkamera','camera',m['camera_page'])
+        elif seznam_live.is_seznam(row):self._add('seznam','HLS','seznam',None)
+        elif kosice_reports.is_kosice(row):self._add('reports','Reportáže','reports',None)
+        elif m.get('camera') and m.get('player_route')=='proxy':
+            # Trusted standalone camera metadata from the local/bundled
+            # player list; exact original proxy validator still owns the URL.
+            self._add('proxy:1','StreamlinkProxy','proxy',m.get('player_page'))
+            for i,(address,engine) in enumerate(m.get('bouquet_alternates',()),2):
+                self._add('proxy:'+str(i),'StreamlinkProxy','proxy',address)
+        elif m.get('player_route') or m.get('player_page'):
+            self._add('unsupported','Externý prehrávač','unsupported',None)
+        elif m.get('media_sources'):
+            for i,(kind,url) in enumerate(media_sources.sources(row),1):
+                self._add('media:'+str(i),media_sources.KINDS[kind],kind,url)
+            if m.get('camera') and m.get('camera_proxy_fallback'):
+                self._add('proxy:fallback','StreamlinkProxy','proxy',m['camera_proxy_fallback'])
+        else:self._add('direct','Zdroj 1','direct',None)
+        if memory and callable(getattr(memory,'preferred',None)) and len(self._entries)>1:
+            token=memory.preferred(saved(row));preferred=next((k for k in self._entries if self.fingerprint(self._entries[k][0])==token),None)
+            if preferred:self._entries={preferred:self._entries[preferred],**{k:v for k,v in self._entries.items() if k!=preferred}}
+    def fingerprint(self,choice):
+        _,kind,value=self._entries[choice.id]
+        return sha256((kind+'\x1f'+str(value or '')).encode()).hexdigest()
+    def _add(self,key,label,kind,value):self._entries[key]=(Choice(key,label),kind,value)
+    def choices(self):return tuple(x[0] for x in self._entries.values())
+    def remember(self,choice):
+        if self.memory and choice.id in self._entries and len(self._entries)>1 and callable(getattr(self.memory,'preferred',None)):
+            self.memory.remember(saved(self.row),self.fingerprint(choice));return
+        if self.memory and choice.id in self._entries and choice.id.startswith('partner:'):
+            members=partner_stations.station_sources(self.row)
+            self.memory.remember((self.row[0],self.row[3].get('country')),members,self._entries[choice.id][2])
+    def prepare(self,choice,stop,*,lookup=public_addresses):
+        check(stop)
+        if choice.id not in self._entries:raise ValueError('Unknown source choice')
+        own,kind,url=self._entries[choice.id]
+        p=Prepared(own)
+        try:
+            if kind=='session':
+                hls_session.check_tv_session_row(self.row[0],url,self.row[3])
+                fetch,effective,raw=hls_session.tv_session_manifest(url,stop)
+                check(stop);p.owner=hls_session.SessionHLS(url,fetch).start(effective,raw)
+                p.source=MediaSource(p.owner.url,'hls',public=True)
+            elif kind=='proxy':
+                if self.row[3].get('camera') is not True:raise ValueError('Not a webcam proxy route')
+                from .worldtv_vendor.player_routes import proxy_url
+                address=proxy_url(url,stop)
+                p.source=MediaSource(address,'video',public=True,camera=True,service_type=4097)
+            elif kind=='camera':
+                url=camera_live_sources.resolve_camera_page(url,stop)
+                p.source=public_media(url,'hls',lookup)
+            elif kind=='seznam':
+                prepared=seznam_live.resolve_playlist(stop,allow_finite=True)
+                check(stop);p.owner=seznam_live.LocalPlaylist(prepared,allow_finite=True)
+                p.source=MediaSource(p.owner.url,'hls',public=True)
+            elif kind=='reports':
+                urls=kosice_reports.resolve_reports(stop)
+                p.report_sequence=tuple(public_media(u,'vod',lookup) for u in urls)
+                if not p.report_sequence:raise ValueError('No reports')
+                p.source=p.report_sequence[0]
+            elif kind=='partner':
+                url=partner_stations.resolve_stream(url,stop,lookup=lookup,native_public=True)
+                # Native partner resolver already applied the two existing
+                # address policies and public-DNS check to this exact URL.
+                try:p.source=MediaSource(url,'hls',public=True)
+                except InterruptedError:raise
+                except Exception as error:
+                    partner_stations._report_diagnostic('handoff',error)
+                    raise
+            elif kind=='mjpeg':
+                p.frames=FrameFeed(url)
+                p.source=MediaSource(url,'video',public=True,camera=True,frame_feed=p.frames)
+            elif kind in ('hls','ts','mp4','dash'):
+                # Exact media URL already present in the authenticated public
+                # catalogue; let the receiver connect directly.
+                p.source=public_media(url,{'mp4':'video','dash':'video'}.get(kind,kind),None)
+            elif kind=='direct':
+                source=resolve(self.row,stop)
+                if isinstance(source.url,stvr.StvrPlaceholder):p.frames=ProviderStill(source.url,stop)
+                ct=self.row[3].get('ct_id')
+                if ct in ('CH_2','CH_4','CH_5','SPORT_PLUS') and not isinstance(source.url,ct_live.CtRightsSlate):
+                    # Restore the standalone Live TV's existing native DASH
+                    # compatibility adapter for these exact public ČT routes.
+                    from .worldtv_vendor.ct_dash import LocalDash
+                    p.owner=LocalDash(source.url);p.source=MediaSource(p.owner.url,'video',public=True)
+                else:
+                    # No duplicate DNS probe for the exact published direct
+                    # stream or the already validated official ČT origin.
+                    p.source=public_media(source.url,source.media_type,None if ct or source.url==self.row[2] else lookup)
+            else:raise ValueError('Dedicated external player unavailable')
+            check(stop)
+            return p
+        except BaseException:
+            p.close();raise
+
+def public_media(url,kind,lookup):
+    p=media_sources.media_url(url)
+    if lookup is not None:lookup(p.hostname,port=p.port or (443 if p.scheme=='https' else 80))
+    return MediaSource(url,kind,public=True)
+
+class TuneState:
+    """No nav or threads: main player drives this five-second first-picture state.
+    Only exact tune owner can confirm picture or trigger fallback.
+    """
+    def __init__(self,choices,clock=monotonic):
+        self.choices=tuple(choices); self.clock=clock; self.index=-1;self.generation=0
+        self.deadline=None;self.prepared=None;self.state='idle'
+    def advance(self):
+        self.generation+=1;self.index+=1;self.deadline=None
+        old=self.prepared;self.prepared=None
+        if self.index>=len(self.choices):self.state='unavailable';return self.generation,None,old
+        self.state='resolving';return self.generation,self.choices[self.index],old
+    def start(self,generation,prepared):
+        if self.generation!=generation or self.state!='resolving':return False
+        if prepared.choice!=self.choices[self.index]:return False
+        self.prepared=prepared;self.deadline=None;self.state='prepared';return True
+    def tuned(self,generation):
+        if generation!=self.generation or self.state!='prepared':return False
+        self.deadline=self.clock()+5;self.state='waiting';return True
+    def tick(self,generation,owns_tune,has_picture=False):
+        if generation!=self.generation or self.state not in ('waiting','playing'):return 'ignore'
+        if not owns_tune:self.state='lost';return 'lost'
+        if self.state=='playing':return 'playing'
+        if has_picture:self.state='playing';return 'playing'
+        if self.clock()>=self.deadline:self.state='no_picture';return 'no_picture'
+        return 'waiting'
+    def cancel(self):
+        self.generation+=1;old=self.prepared;self.prepared=None;self.state='closed';return old
+
+@dataclass(frozen=True)
+class Programme:
+    start:int
+    stop:int
+    title:str
+@dataclass(frozen=True)
+class NowNext:
+    now:Programme=None
+    next:Programme=None
+
+def _prague_offset(stamp):
+    """CET/CEST fallback for receiver images without the optional tz database.
+    Czech civil time changes at 01:00 UTC on the last Sundays of March and October.
+    """
+    utc=datetime.fromtimestamp(stamp,timezone.utc)
+    def transition(month):
+        day=datetime(utc.year,month,31,1,tzinfo=timezone.utc)
+        return day-timedelta(days=(day.weekday()+1)%7)
+    return timedelta(hours=2 if transition(3)<=utc<transition(10) else 1)
+
+def _prague_zone():
+    try:
+        from zoneinfo import ZoneInfo
+        for key in ('Europe/Prague','Europe/Bratislava'):
+            try:return ZoneInfo(key)
+            except (KeyError,OSError,ValueError):pass
+    except (ImportError,OSError):pass
+    return None
+
+def _decko_art(events):
+    # ČT :D and ČT art share one channel. XMLTV sometimes pads the final
+    # programme through the other channel's entire transmission window.
+    # Respect the broadcaster's Prague-local 06–20 / 20–06 schedule without
+    # imposing any optional Python/OS timezone dependency on opening TV lists.
+    tz=_prague_zone()
+    result=[]
+    for ident,daytime in (('ČT.:D.cz',True),('ČT.art.cz',False)):
+        for start,end,title in events.get(ident,()):
+            local=datetime.fromtimestamp(start,tz or timezone(_prague_offset(start)))
+            if daytime:
+                if not 6<=local.hour<20:continue
+                date=local;hour=20
+            else:
+                if 6<=local.hour<20:continue
+                date=local+timedelta(days=1) if local.hour>=20 else local;hour=6
+            wall=datetime(date.year,date.month,date.day,hour)
+            if tz is not None:boundary=int(wall.replace(tzinfo=tz).timestamp())
+            else:
+                # The 06:00 and 20:00 wall times are never ambiguous when
+                # clocks change overnight. Resolve the offset at the boundary,
+                # not at the programme's start (which can precede DST).
+                utc_wall=int(wall.replace(tzinfo=timezone.utc).timestamp())
+                boundary=utc_wall-int(_prague_offset(utc_wall-3600).total_seconds())
+            end=min(end,boundary)
+            if end>start:result.append((start,end,title))
+    return tuple(sorted(set(result)))
+
+class WorldEPG:
+    """Shared worker-owned exact XMLTV cache for browser and native player."""
+    def __init__(self,map_fetch=epg_map._load,feed_fetch=epg_country._download,clock=time,mono=monotonic,provider=None):
+        self.map_fetch=map_fetch;self.feed_fetch=feed_fetch;self.clock=clock;self.mono=mono;self.provider=provider
+        self.mapping={};self.map_after=0;self.feeds={};self.after={};self.attempted={}
+        self.map_lock=Lock();self.cache_lock=Lock();self.feed_locks={}
+    def _route(self,row):
+        if row[3].get('camera'):return None
+        r=epg_country._builtin_route(row)
+        if r and row[0]=='ct:decko':return (*r,{'ČT.art.cz'})
+        entry=self.mapping.get(row[3].get('country'))
+        if entry and row[0] in entry[1]:return entry[0],entry[1][row[0]],set(entry[1].values())
+        return (*r,set()) if r else None
+    def has_route(self,row):
+        return bool(self._route(row) or self.provider and self.provider.has(row))
+    def refresh(self,row,stop):
+        check(stop)
+        if row[3].get('camera'):return NowNext()
+        # A known exact builtin need not wait for the optional remote map.
+        route=self._route(row)
+        if epg_country._builtin_route(row) is None and self.mono()>=self.map_after:
+            with self.map_lock:
+                check(stop)
+                if self.mono()>=self.map_after:
+                    try:
+                        self.mapping=self.map_fetch();self.map_after=self.mono()+86400
+                    except (OSError,ValueError,TypeError):
+                        self.map_after=self.mono()+1800
+            check(stop)
+            route=self._route(row)
+        if not route:
+            if self.provider is not None:self.provider.events(row,stop)
+            return self.cached(row)
+        feed,ident,wanted=route
+        built,compressed,plain=epg_country.FEEDS.get(feed,(set(),epg_country.COMPRESSED,epg_country.PLAIN))
+        wanted=wanted|built
+        with self.cache_lock:lock=self.feed_locks.setdefault(feed,Lock())
+        with lock:
+            check(stop)
+            with self.cache_lock:
+                need=self.mono()>=self.after.get(feed,0) or not wanted.issubset(self.attempted.get(feed,set()))
+            if need:
+                # The shared cache may finish after the browsing request is
+                # cancelled by playing a station. Keep the validated data for
+                # the new player instead of downloading the same feed again.
+                try:
+                    blob=self.feed_fetch(feed,compressed)
+                    values=epg_country.programmes(blob,int(self.clock()),wanted,compressed,plain)
+                except Exception:values={}
+                with self.cache_lock:
+                    self.attempted[feed]=set(wanted)
+                    if values:
+                        self.feeds.pop(feed,None);self.feeds[feed]=values
+                        while len(self.feeds)>3:
+                            oldest=next(iter(self.feeds));self.after.pop(oldest,None);self.attempted.pop(oldest,None);self.feeds.pop(oldest)
+                    self.after[feed]=self.mono()+(21600 if values else 60)
+                    while len(self.after)>64:
+                        oldest=next(iter(self.after));self.after.pop(oldest);self.attempted.pop(oldest,None)
+        check(stop)
+        native=self.cached(row)
+        if self.provider is not None and not native.now and not native.next:self.provider.events(row,stop)
+        return self.cached(row)
+    def _events(self,row):
+        route=self._route(row)
+        if not route:return self.provider.peek_events(row) if self.provider is not None else ()
+        feed,ident,_=route
+        with self.cache_lock:events=self.feeds.get(feed,{})
+        if row[0]=='ct:decko' and feed=='CZ1' and ident=='ČT.:D.cz':return _decko_art(events)
+        native=events.get(ident,())
+        if any(e[1]>int(self.clock()) for e in native):return native
+        return self.provider.peek_events(row) if self.provider is not None else native
+    def schedule(self,row,stop):
+        self.refresh(row,stop);check(stop)
+        now=int(self.clock())
+        return tuple(Programme(*e) for e in self._events(row) if e[1]>now)
+    def cached(self,row):
+        now=int(self.clock());events=self._events(row)
+        present=next((Programme(*e) for e in events if e[0]<=now<e[1]),None)
+        following=next((Programme(*e) for e in events if e[0]>now),None)
+        return NowNext(present,following)
