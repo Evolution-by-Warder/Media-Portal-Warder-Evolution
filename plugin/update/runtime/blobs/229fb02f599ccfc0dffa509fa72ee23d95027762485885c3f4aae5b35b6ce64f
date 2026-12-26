@@ -1,0 +1,234 @@
+"""Origin-qualified identity binding for the legacy World TV partner catalogue.
+Only provider-supplied public metadata is requested; media is not fetched here.
+Never switch a Vavoo-only binding to the Geil resolver or guess a new ID.
+"""
+import json,re
+from pathlib import Path
+from threading import RLock
+from time import monotonic
+from unicodedata import normalize
+from urllib.parse import urlsplit
+from .preview_hls import PublicFetch
+
+INDEX='https://vavoo.to/live2/index?countries=all&output=json'
+LIMIT=4*1024*1024
+COUNTRIES={'Nemecko':'Germany','Francúzsko':'France','Poľsko':'Poland','Taliansko':'Italy','Španielsko':'Spain','Holandsko':'Netherlands','Portugalsko':'Portugal','Rakúsko':'Austria','Švajčiarsko':'Switzerland','Arabský svet':'Arabia','Turecko':'Turkey','Spojené kráľovstvo':'United Kingdom','Albánsko':'Albania','Rusko':'Russia','Balkán':'Balkans','Rumunsko':'Romania','Chorvátsko':'Croatia','Bulharsko':'Bulgaria','Srbsko':'Serbia','Bosna a Hercegovina':'Bosnia and Herzegovina','Saudská Arábia':'Saudi Arabia','Singapur':'Singapore','Austrália':'Australia','Hongkong – OAO Číny':'Hong Kong','Čierna Hora':'Montenegro','Malajzia':'Malaysia','Severné Macedónsko':'North Macedonia'}
+BLOCKED=re.compile(r'(?i)\b(?:xxx|adult|porn\w*|erotic\w*|18\+|playboy|sex\w*)\b')
+LOCK=RLock();CACHE=None;UNTIL=0;BINDINGS=None;VAVOO_PENDING=False
+
+def norm(s):return ' '.join(normalize('NFC',re.sub(r'\s+\(\d+\)\s*$','',s)).casefold().split())
+def base_country(s):return re.split(r'\s*(?:➾|⟾|->|→)\s*',s,maxsplit=1)[0].strip()
+
+def bindings():
+    global BINDINGS
+    with LOCK:
+        if BINDINGS is None:
+            with Path(__file__).with_name('partner_origin_bindings.json').open('rb') as f:raw=f.read(4*1024*1024+1)
+            if len(raw)>4*1024*1024:raise ValueError('Oversized source identity registry')
+            BINDINGS=json.loads(raw)
+        return BINDINGS
+
+def _entry(row,registry=None):
+    if row[3].get('provider')!='Vavoo' or row[3].get('camera'):return None
+    entry=(bindings() if registry is None else registry).get(row[0]+'\x1f'+row[3].get('country',''))
+    if entry is None:return None
+    if entry.get('name')!=row[1]:raise ValueError('Station identity changed')
+    return entry
+
+def registered(row):return _entry(row) is not None
+
+def choices(row,registry=None):
+    """Only origin+ID pairs verified against the current exact catalogue label.
+    An unbound or ambiguous partner row is never sent as a bare numeric ID.
+    Other explicit verified media sources are handled by PlaybackPlan itself.
+    """
+    entry=_entry(row,registry)
+    if entry is None or BLOCKED.search(row[1]):return ()
+    origins=entry['origins'];pairs=[];old=entry['old_ids']
+    ordered=tuple(dict.fromkeys([*old,*origins.get('geil',()),*origins.get('vavoo',())]))
+    if entry.get('status')=='legacy_verified_vavoo':
+        # Prefer the exact current Vavoo identity for repaired legacy rows.
+        # Keep the independently matched original Geil route as fallback.
+        for origin in ('vavoo','geil'):
+            for ident in ordered:
+                if ident in origins.get(origin,()):pairs.append(origin+':'+ident)
+    else:
+        for ident in ordered:
+            for origin in ('geil','vavoo'):
+                if ident in origins.get(origin,()):pairs.append(origin+':'+ident)
+    return tuple(pairs)
+
+def qualified(row,source,registry=None):
+    if source not in choices(row,registry):raise ValueError('Unbound source origin')
+    origin,ident=source.split(':',1)
+    return origin,ident
+
+def requires_index(row,source,registry=None):
+    origin,ident=qualified(row,source,registry)
+    return origin=='vavoo'
+
+def parse_index(raw):
+    if not isinstance(raw,bytes) or len(raw)>LIMIT:raise ValueError('Invalid provider catalogue')
+    data=json.loads(raw);routes={};identities={}
+    if not isinstance(data,list) or len(data)>30000:raise ValueError('Invalid provider catalogue')
+    for item in data:
+        if not isinstance(item,dict):continue
+        name,group,url=item.get('name'),item.get('group'),item.get('url')
+        if not all(isinstance(s,str) and s for s in (name,group,url)):continue
+        try:p=urlsplit(url)
+        except ValueError:continue
+        if p.scheme not in ('http','https') or p.hostname not in ('vavoo.to','vavoo.net','voltop.net') or p.username or p.password or p.fragment:continue
+        match=re.fullmatch(r'/live2/play\d*/([^/?#]+?)(?:\.m3u8)?',p.path)
+        if not match:continue
+        ident=match.group(1);key=(norm(base_country(group)),norm(name),ident)
+        identities.setdefault(ident,set()).add(key[:2]);routes.setdefault(key,set()).add(url)
+        if BLOCKED.search(name) or BLOCKED.search(group):routes[key].add(None)
+    return routes,identities
+
+def pick_route(row,source,parsed,registry=None):
+    if BLOCKED.search(row[1]):raise ValueError('Restricted source')
+    entry=_entry(row,registry)
+    expected=(entry or {}).get('groups',{}).get('vavoo:'+source,COUNTRIES.get(row[3].get('country')))
+    if expected is None:raise ValueError('Unknown station country')
+    key=norm(expected),norm(row[1]),source
+    routes,identities=parsed;found=routes.get(key,set())
+    if len(found)!=1 or None in found or len(identities.get(source,set()))!=1:
+        raise ValueError('Provider station missing or ambiguous')
+    return next(iter(found))
+
+def _current_index(stop,fetch=None):
+    global CACHE,UNTIL
+    if stop.is_set():raise InterruptedError()
+    if fetch is not None:
+        effective,raw=fetch(INDEX,LIMIT,stop)
+        if effective!=INDEX:raise ValueError('Unexpected catalogue origin')
+        return parse_index(raw)
+    with LOCK:
+        if CACHE is None or monotonic()>=UNTIL:
+            request=PublicFetch(host_allowed=lambda h:h=='vavoo.to',redirects=False,budget=8,accept='application/json')
+            effective,raw=request(INDEX,LIMIT,stop)
+            if effective!=INDEX:raise ValueError('Unexpected catalogue origin')
+            CACHE=parse_index(raw);UNTIL=monotonic()+300
+        parsed=CACHE
+    if stop.is_set():raise InterruptedError()
+    return parsed
+
+def _refresh_vavoo():
+    global VAVOO_PENDING
+    try:_current_index(Event())
+    except (OSError,ValueError,TypeError,InterruptedError):pass
+    finally:
+        with LOCK:VAVOO_PENDING=False
+
+def prefetch_vavoo():
+    # Never delay opening World TV; one shared five-minute metadata cache.
+    global VAVOO_PENDING
+    if not LOCK.acquire(blocking=False):return
+    try:
+        if VAVOO_PENDING or (CACHE is not None and monotonic()<UNTIL):return
+        VAVOO_PENDING=True
+        try:Thread(target=_refresh_vavoo,daemon=True,name='warder-vavoo-metadata').start()
+        except RuntimeError:VAVOO_PENDING=False
+    finally:LOCK.release()
+
+def auto_eligible(row):
+    m=row[3]
+    return (m.get('provider')=='Vavoo' and bool(m.get('partner_source')) and not m.get('camera')
+            and m.get('country') in COUNTRIES and not BLOCKED.search(row[1]))
+
+def pick_current_route(row,parsed,group=None,preferred=()):
+    # Current provider catalogue only. Prefer exact original IDs; otherwise
+    # accept only one unambiguous exact full title and country identity.
+    if not auto_eligible(row):raise ValueError('Ineligible source identity')
+    key=norm(group or COUNTRIES[row[3]['country']]),norm(row[1]);routes,identities=parsed
+    matches={}
+    for (g,n,ident),found in routes.items():
+        if (g,n)==key and len(found)==1 and None not in found and len(identities.get(ident,()))==1:
+            matches[ident]=next(iter(found))
+    for ident in preferred:
+        if ident in matches:return matches[ident]
+    # A duplicate full title is not a new identity, even if only one route is valid.
+    all_ids={ident for (g,n,ident) in routes if (g,n)==key}
+    if len(all_ids)!=1 or len(matches)!=1:raise ValueError('Provider station missing or ambiguous')
+    return next(iter(matches.values()))
+
+def auto_route(row,stop,fetch=None):
+    m=row[3];original=(m.get('partner_source'),*m.get('partner_alternates',()))
+    return pick_current_route(row,_current_index(stop,fetch),preferred=original)
+
+def route(row,source,stop,fetch=None,registry=None):
+    origin,source=qualified(row,source,registry)
+    if origin!='vavoo':raise ValueError('Unbound Vavoo origin')
+    parsed=_current_index(stop,fetch)
+    try:return pick_route(row,source,parsed,registry)
+    except ValueError:
+        entry=_entry(row,registry)
+        if not entry or entry.get('status')!='legacy_verified_vavoo':raise
+        group=entry.get('groups',{}).get('vavoo:'+source,COUNTRIES.get(row[3].get('country')))
+        return pick_current_route(row,parsed,group,preferred=(source,))
+
+# Live Geil identity metadata is loaded once per cache period, in a worker.
+# No media URL is requested. The existing resolver receives only an identity
+# seen in this current provider catalogue; a changed identity fails closed.
+from threading import Thread,Event,Condition
+from urllib.parse import urlencode
+GEIL_INDEX='https://geil.to/live/catalog/live/channels.json'
+GEIL_COND=Condition();GEIL_CACHE=None;GEIL_UNTIL=0;GEIL_BUSY=False;GEIL_ERROR=False
+
+def _geil_index(stop,fetch=None):
+    request=fetch or PublicFetch(host_allowed=lambda h:h=='geil.to',redirects=False,budget=8,accept='application/json')
+    cursor=None;seen=set();identities={};routes={}
+    for _ in range(100):
+        if stop.is_set():raise InterruptedError()
+        url=GEIL_INDEX+('?' + urlencode({'cursor':cursor}) if cursor else '')
+        effective,raw=request(url,LIMIT,stop)
+        if effective!=url:raise ValueError('Unexpected catalogue origin')
+        obj=json.loads(raw);items=obj.get('items')
+        if not isinstance(items,list):raise ValueError('Invalid provider catalogue')
+        for item in items:
+            if not isinstance(item,dict):continue
+            ident=str(item.get('id',''));name=item.get('name');tags=item.get('tags');group=tags[0] if isinstance(tags,list) and tags else '';source=item.get('url')
+            if not re.fullmatch(r'[0-9]{1,14}',ident) or not all(isinstance(s,str) and s for s in (name,group,source)):continue
+            key=norm(base_country(group)),norm(name),ident;identities.setdefault(ident,set()).add(key[:2]);p=urlsplit(source)
+            if p.scheme!='https' or p.hostname!='geil.to' or p.path!='/live/play/'+ident or p.query or p.fragment or p.username or p.password or BLOCKED.search(name) or BLOCKED.search(group):continue
+            routes.setdefault(key,set()).add(source)
+        cursor=obj.get('nextCursor')
+        if not cursor:return routes,identities
+        if not isinstance(cursor,str) or len(cursor)>4096 or cursor in seen:raise ValueError('Invalid provider cursor')
+        seen.add(cursor)
+    raise ValueError('Provider catalogue too large')
+
+def _refresh_geil(stop):
+    global GEIL_CACHE,GEIL_UNTIL,GEIL_BUSY,GEIL_ERROR
+    parsed=None;error=True
+    try:parsed=_geil_index(stop);error=False
+    except (OSError,ValueError,TypeError,InterruptedError):pass
+    finally:
+        with GEIL_COND:
+            GEIL_CACHE=parsed;GEIL_UNTIL=monotonic()+(300 if parsed is not None else 20);GEIL_ERROR=error;GEIL_BUSY=False;GEIL_COND.notify_all()
+
+def prefetch(stop=None):
+    global GEIL_BUSY
+    with GEIL_COND:
+        if GEIL_BUSY or monotonic()<GEIL_UNTIL:return
+        GEIL_BUSY=True
+        Thread(target=_refresh_geil,args=(stop or Event(),),daemon=True,name='warder-partner-metadata').start()
+
+def _geil_cached(stop):
+    prefetch()
+    with GEIL_COND:
+        until=monotonic()+45
+        while GEIL_BUSY and not stop.is_set() and monotonic()<until:GEIL_COND.wait(.2)
+        if stop.is_set():raise InterruptedError()
+        if GEIL_BUSY or GEIL_ERROR or GEIL_CACHE is None or monotonic()>=GEIL_UNTIL:raise ValueError('Current provider catalogue unavailable')
+        return GEIL_CACHE
+
+def verify_geil(row,source,stop,parsed=None):
+    provider,ident=qualified(row,source)
+    if provider!='geil':raise ValueError('Wrong source origin')
+    entry=_entry(row);group=entry.get('groups',{}).get(source,COUNTRIES.get(row[3].get('country')))
+    if not group:raise ValueError('Unknown provider country')
+    routes,identities=parsed if parsed is not None else _geil_cached(stop)
+    key=norm(group),norm(row[1]),ident
+    if len(routes.get(key,()))!=1 or len(identities.get(ident,()))!=1:raise ValueError('Provider station missing or ambiguous')
+    return ident
