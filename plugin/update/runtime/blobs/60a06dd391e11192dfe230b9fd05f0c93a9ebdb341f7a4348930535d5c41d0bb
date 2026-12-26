@@ -1,0 +1,339 @@
+"""Partner catalog rows and on-demand public stream resolving."""
+import json
+import re
+from socket import gaierror
+from time import monotonic
+import zlib
+from functools import lru_cache
+from pathlib import Path
+from unicodedata import normalize
+from ipaddress import ip_address
+from urllib.parse import quote, urlsplit
+from .preview_hls import PublicFetch, lines_for, public_addresses, resolve as hls_reference
+
+ORIGIN = "geil.to"
+BASE = "https://" + ORIGIN + "/live"
+RESOLVER_HOSTS = (ORIGIN, "geil.app")
+RESOLVER_BUDGET = 5.0
+TRIAL = {"de:3sat", "de:arte-de", "de:anixe"}
+
+
+def _valid_source(value):
+    return isinstance(value,str) and re.fullmatch(r"[0-9]{1,14}",value) is not None
+
+
+def _fold(s):
+    return "".join(c for c in normalize("NFKD",s.casefold().replace("+"," plus "))
+                   if c.isascii() and c.isalnum())
+
+
+SOURCE_SUFFIX = re.compile(r"\s+(?:\(([167])\)|\.([bcs]))$", re.I)
+MAX_STATION_SOURCES = 12
+
+
+def source_title(name):
+    name=name.rstrip()
+    return SOURCE_SUFFIX.sub("", name).rstrip() or name
+
+
+def identity(name):
+    return " ".join(normalize("NFC",source_title(name)).casefold().split())
+
+
+def station_sources(row):
+    if not row:
+        return ()
+    meta=row[3]
+    primary=meta.get("partner_source")
+    if not _valid_source(primary):
+        return ()
+    other=meta.get("partner_alternates",())
+    if (not isinstance(other,(tuple,list)) or len(other)>=MAX_STATION_SOURCES
+            or not all(_valid_source(value) for value in other)):
+        return (primary,)
+    return tuple(dict.fromkeys((primary,*other)))
+
+
+def catalog_rows(entries, rows, *, fold_duplicates=True):
+    if not isinstance(entries,dict) or len(entries)>6000:
+        raise ValueError("Invalid partner list")
+    existing = {r[0] for r in rows}
+    name_key = _fold if fold_duplicates else lambda s: " ".join(s.casefold().split())
+    by_name = {(r[3].get("country"),name_key(r[1])) for r in rows}
+    seen_sources={source for row in rows for source in station_sources(row)}
+    grouped={}
+    pending=[]
+    for key,row in entries.items():
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9_.:-]{0,119}",key)
+                or not isinstance(row,list) or len(row)!=5
+                or not all(isinstance(s,str) and s.isprintable() for s in row)
+                or not all(0<len(s)<=limit for s,limit in zip(row,(120,6,14,40,40)))
+                or not _valid_source(row[2])):
+            raise ValueError("Invalid partner station")
+        name,badge,source,country,category=row
+        nk=(country,name_key(name))
+        group=(country,category,identity(name))
+        if key in existing or source in seen_sources:
+            continue
+        if group in grouped:
+            meta=grouped[group]
+            alternatives=meta.setdefault("partner_alternates",[])
+            if len(alternatives)<MAX_STATION_SOURCES-1:
+                alternatives.append(source)
+                seen_sources.add(source)
+            continue
+        if nk in by_name:
+            continue
+        by_name.add(nk)
+        seen_sources.add(source)
+        meta={"provider":"Vavoo", "country":country,
+              "category":category,"badge":badge,"partner_source":source}
+        if key in TRIAL:
+            meta.update(language="Nemčina",language_code="DE")
+        grouped[group]=meta
+        pending.append((key,name,None,meta))
+    yield from pending
+
+
+def station_id(row):
+    ordered=station_sources(row)
+    return ordered[0] if ordered else None
+
+
+def read_partner_overlay(raw):
+    if len(raw)>1024*1024:
+        return {}
+    doc=json.loads(raw)
+    if not isinstance(doc,dict) or doc.get("schema")!=1:
+        return {}
+    records=doc.get("rows")
+    if not isinstance(records,list) or len(records)>12000:
+        return {}
+    result={}
+    for record in records:
+        if not isinstance(record,list) or len(record)!=5:
+            continue
+        country,key,name,primary,alternates=record
+        if (not all(isinstance(s,str) and s.isprintable() and s for s in (country,key,name))
+                or not _valid_source(primary) or not isinstance(alternates,list)
+                or not 1<=len(alternates)<MAX_STATION_SOURCES
+                or not all(_valid_source(s) for s in alternates)
+                or len(set((primary,*alternates)))!=len(alternates)+1):
+            continue
+        ident=(country,key,name,primary)
+        if ident in result:
+            return {}
+        result[ident]=tuple(alternates)
+    return result
+
+
+@lru_cache(maxsize=1)
+def bundled_partner_data():
+    try:
+        with Path(__file__).with_name("partner-alternates-v1.json").open("rb") as stream:
+            raw = stream.read(1024*1024+1)
+        overlay = read_partner_overlay(raw)
+        preferences = json.loads(raw).get("preferred_sources", {}) if overlay else {}
+        if not isinstance(preferences, dict):
+            preferences = {}
+        return overlay, preferences
+    except (OSError,ValueError):
+        return {}, {}
+
+
+def bundled_partner_overlay():
+    return bundled_partner_data()[0]
+
+
+def add_bundled_alternates(row, overlay=None):
+    key,name,url,m=row
+    if url is not None or not _valid_source(m.get("partner_source")) or m.get("camera") or m.get("partner_alternates"):
+        return row
+    preferences = {}
+    if overlay is None:
+        overlay, preferences = bundled_partner_data()
+    alternates = overlay.get((m.get("country"),key,name,m["partner_source"]))
+    if not alternates:
+        return row
+    meta = dict(m,partner_alternates=list(alternates))
+    preferred = preferences.get(key)
+    if preferred in alternates:
+        meta["partner_preferred"] = preferred
+    return key,name,url,meta
+
+
+def media_url(raw, lookup=public_addresses, *, require_suffix=True):
+    if not isinstance(raw, str) or not raw.isascii() or not 1 <= len(raw) <= 3072:
+        raise ValueError("Invalid trial stream URL")
+    if any(ord(x)<=32 or ord(x)==127 for x in raw) or "\\" in raw:
+        raise ValueError("Invalid trial stream URL")
+    p=urlsplit(raw)
+    if (p.scheme not in ("http","https") or not p.hostname or p.username or p.password
+            or p.fragment or p.port not in (None,80,443,8008)
+            or (require_suffix and not p.path.endswith(".m3u8"))):
+        raise ValueError("Unexpected trial stream URL")
+    try:
+        addr=ip_address(p.hostname)
+    except ValueError:
+        lookup(p.hostname,port=p.port or (443 if p.scheme=="https" else 80))
+    else:
+        if not addr.is_global or addr.is_multicast or getattr(addr,"ipv4_mapped",None):
+            raise ValueError("Trial stream must be public")
+    return raw
+
+
+RESPONSE_LIMIT = 16384
+MANIFEST_LIMIT = 65536
+
+
+def decode_resolver_response(payload):
+    if len(payload) > RESPONSE_LIMIT:
+        raise ValueError("Partner response too large")
+    if payload.startswith(b"\x1f\x8b"):
+        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        payload = decoder.decompress(payload, RESPONSE_LIMIT + 1)
+        if len(payload) > RESPONSE_LIMIT or not decoder.eof or decoder.unused_data:
+            raise ValueError("Invalid compressed partner response")
+    return json.loads(payload)
+
+
+def verify_extensionless_hls(url, stop, fetch=None, *, budget=2.5):
+    target = urlsplit(url)
+    if target.scheme != "https" or target.port not in (None, 443):
+        raise ValueError("Public HTTPS required")
+    request = fetch or PublicFetch(host_allowed=lambda h: h == target.hostname,
+                                  budget=budget, redirects=False)
+    effective, payload = request(url, MANIFEST_LIMIT, stop)
+    if stop.is_set():
+        raise InterruptedError()
+    found = urlsplit(effective)
+    if found.scheme != "https" or found.hostname != target.hostname or found.port not in (None, 443):
+        raise ValueError("Unexpected manifest origin")
+    lines = lines_for(payload)
+    if any(line.startswith(("#EXT-X-STREAM-INF", "#EXT-X-I-FRAME-STREAM-INF",
+                            "#EXT-X-KEY", "#EXT-X-SESSION-KEY", "#EXT-X-MAP",
+                            "#EXT-X-PART", "#EXT-X-PRELOAD-HINT")) for line in lines):
+        raise ValueError("Unsupported extensionless manifest")
+    segments = [line for line in lines[1:] if not line.startswith("#")]
+    if not segments or not any(line.startswith("#EXTINF:") for line in lines):
+        raise ValueError("Missing HLS segments")
+    for segment in segments:
+        dest = urlsplit(hls_reference(effective, segment))
+        if dest.hostname != target.hostname or dest.port not in (None, 443):
+            raise ValueError("Unexpected segment origin")
+
+
+def _diagnostic_reason(stage, error):
+    """Fixed safe categories only; never output a provider address or exception text."""
+    if isinstance(error, TimeoutError):return "TIMEOUT"
+    if isinstance(error, (ConnectionError, gaierror)):return "CONNECTION"
+    if isinstance(error, ValueError):
+        match=re.fullmatch(r"stream HTTP ([1-5][0-9]{2})",str(error))
+        if match:return "HTTP_"+match.group(1)
+        if stage=="empty":return "EMPTY_RESPONSE"
+        if stage=="address":return "INVALID_ADDRESS"
+        if stage=="manifest":return "INVALID_MANIFEST"
+        if stage=="response":return "INVALID_RESPONSE"
+    return "SOURCE_ERROR"
+
+
+DIAGNOSTIC_PATH=Path('/tmp/warder-worldtv-source-diagnostic')
+
+
+def _report_diagnostic(stage,error):
+    reason=_diagnostic_reason(stage,error)
+    try:print("WARDER_WORLDTV_PARTNER_DIAG "+reason,flush=True)
+    except (OSError,ValueError):pass
+    # One bounded last result, not a history; atomic replace never follows
+    # a pre-existing symlink and does not interfere with source selection.
+    import os,tempfile
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',encoding='ascii',dir=str(DIAGNOSTIC_PATH.parent),prefix='.warder-worldtv-diag-',delete=False) as handle:
+            temporary=handle.name;handle.write(reason+'\n')
+        os.replace(temporary,DIAGNOSTIC_PATH)
+    except (OSError,ValueError):pass
+    finally:
+        if temporary is not None:
+            try:os.unlink(temporary)
+            except OSError:pass
+
+
+def resolve_stream(source, stop, fetch=None, lookup=public_addresses, *, manifest_fetch=None, budget=RESOLVER_BUDGET):
+    stage="request"
+    try:
+        if not _valid_source(source):
+            raise ValueError("Unknown trial station")
+        if stop.is_set():
+            raise InterruptedError()
+        play=quote(BASE+"/play/"+source,safe="")
+        deadline=monotonic()+min(RESOLVER_BUDGET,budget)
+        for index, host in enumerate(RESOLVER_HOSTS):
+            if stop.is_set():
+                raise InterruptedError()
+            remaining=deadline-monotonic()
+            if remaining<=0:
+                raise TimeoutError("Partner resolution deadline")
+            address="https://"+host+"/live/resolve?url="+play
+            request=fetch or PublicFetch(host_allowed=lambda h, expected=host: h==expected,
+                                         budget=min(2.5,remaining), redirects=False)
+            try:
+                effective,payload=request(address,RESPONSE_LIMIT,stop)
+            except (ConnectionError,TimeoutError,gaierror):
+                if index+1 == len(RESOLVER_HOSTS):
+                    raise
+                continue
+            break
+        if stop.is_set():
+            raise InterruptedError()
+        stage="response"
+        if effective != address:
+            raise ValueError("Unexpected trial response origin")
+        doc=decode_resolver_response(payload)
+        if not isinstance(doc,dict):
+            raise ValueError("Invalid trial response")
+        candidate=doc.get("url") or doc.get("streamUrl")
+        stage="empty" if candidate is None or candidate=="" else "address"
+        url = media_url(candidate, lookup=lookup, require_suffix=False)
+        if not urlsplit(url).path.endswith(".m3u8"):
+            stage="manifest"
+            remaining=deadline-monotonic()
+            if remaining<=0:
+                raise TimeoutError("Partner manifest deadline")
+            verify_extensionless_hls(url, stop, manifest_fetch, budget=min(2.5,remaining))
+        return url
+    except InterruptedError:
+        raise
+    except Exception as error:
+        _report_diagnostic(stage,error)
+        raise
+
+
+def resolve_station_choices(ids, stop, resolve=resolve_stream):
+    ordered=tuple(ids)
+    if not ordered:
+        return ()
+    if len(ordered)==1:
+        return ((ordered[0],resolve(ordered[0],stop)),)
+    deadline=monotonic()+RESOLVER_BUDGET
+    urls=[]
+    for source in ordered:
+        if stop.is_set():
+            raise InterruptedError()
+        remaining=deadline-monotonic()
+        if remaining<=0:
+            break
+        try:
+            url=resolve(source,stop,budget=min(remaining,2.5))
+        except (ConnectionError,TimeoutError,gaierror):
+            continue
+        except ValueError:
+            if not urls:
+                raise
+            break
+        if not any(previous==url for _,previous in urls):
+            urls.append((source,url))
+    return tuple(urls)
+
+def resolve_station_sources(ids, stop, resolve=resolve_stream):
+    return tuple(url for _,url in resolve_station_choices(ids,stop,resolve))
