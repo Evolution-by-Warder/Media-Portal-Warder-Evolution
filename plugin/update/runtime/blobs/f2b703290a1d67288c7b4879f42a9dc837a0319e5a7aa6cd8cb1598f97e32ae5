@@ -1,0 +1,192 @@
+"""Append-only public catalogue source adapter for new World TV entries.
+A source is identified by its exact provider list, TVG ID and display title.
+Only the provider-published route is handed to the native receiver on user selection.
+No content, token acquisition, geo/DRM or authentication workarounds.
+"""
+import json,re
+from collections import OrderedDict
+from pathlib import Path
+from hashlib import sha256
+from threading import RLock
+from time import monotonic
+from unicodedata import normalize
+from urllib.parse import urlsplit
+from .preview_hls import PublicFetch,checked_url
+from .provider_catalogue import ATTR,delimiter,text,safe_url,Entry
+LIMIT=4*1024*1024
+LOCK=RLock();CACHE=OrderedDict();REGISTRY=None
+RESTRICTED=re.compile(r'(?i)\b(?:xxx|adult|porn\w*|erotic\w*|18\+|playboy|sex\w*)\b')
+
+def norm(s):return ' '.join(normalize('NFC',s).casefold().split())
+def registry():
+    global REGISTRY
+    with LOCK:
+        if REGISTRY is None:
+            with Path(__file__).with_name('streampro_source_bindings.json').open('rb') as f:raw=f.read(5*1024*1024+1)
+            if len(raw)>5*1024*1024:raise ValueError('StreamPro source registry too large')
+            compact=json.loads(raw)
+            if compact.get('schema')!=1:raise ValueError('Invalid StreamPro source registry')
+            table=compact['catalogues'];expanded={}
+            for k,(country,name,entries) in compact['stations'].items():
+                sources=[]
+                for i,ident,titles,route_hash,kind in entries:
+                    family,catalogue,catalogue_key,market=table[i]
+                    sources.append({'family':family,'catalogue':catalogue,'catalogue_key':catalogue_key,'market':market,'tvg_id':ident,'titles':titles,'route_sha256':route_hash,'kind':kind})
+                expanded[k]={'country':country,'name':name,'sources':sources}
+            # Signed, exact alternatives from the broadcaster's own public
+            # player. Preserve every original catalogue binding and choice.
+            alternatives=Path(__file__).with_name('streampro_public_alternates.json')
+            if alternatives.is_file():
+                with alternatives.open('rb') as f:raw=f.read(32*1024+1)
+                if len(raw)>32*1024:raise ValueError('Public alternates too large')
+                public=json.loads(raw)
+                if public.get('schema')!=1 or not isinstance(public.get('stations'),dict):raise ValueError('Invalid public alternates')
+                for rid,alt in public['stations'].items():
+                    rec=expanded.get(rid)
+                    if (rec is None or rec['country']!=alt.get('country') or rec['name']!=alt.get('name') or not alt.get('tvg_id')
+                            or not any(src['tvg_id']==alt['tvg_id'] for src in rec['sources'])):raise ValueError('Public alternate identity differs')
+                    label=alt.get('label');url=alt.get('url');parsed=checked_url(url,media=True)
+                    if not isinstance(label,str) or not 1<=len(label)<=40 or not all(c.isprintable() for c in label) or '://' in label:raise ValueError('Invalid alternate label')
+                    if parsed.query or parsed.fragment or not parsed.path.lower().endswith('.m3u8') or sha256(url.encode()).hexdigest()!=alt.get('sha256'):raise ValueError('Invalid public HLS alternate')
+                    rec['sources'].insert(0,{'family':'official-hls','label':label,'catalogue':url,'catalogue_key':'official-hls','market':'','tvg_id':alt['tvg_id'],'titles':[rec['name']],'route_sha256':alt['sha256'],'kind':'hls'})
+            REGISTRY=expanded
+        return REGISTRY
+
+def _entry(row):
+    rec=registry().get(row[0]);m=row[3]
+    if rec is None or m.get('streampro_ref')!=row[0] or rec['name']!=row[1] or rec['country']!=m.get('country') or RESTRICTED.search(row[1]):raise ValueError('StreamPro identity unavailable')
+    return rec
+
+def source_key(src):return sha256((src['family']+'\x1f'+src['catalogue']+'\x1f'+src['tvg_id']+'\x1f'+src['route_sha256']).encode()).hexdigest()[:24]
+
+def choices(row):
+    rec=_entry(row);out=[]
+    # The original StreamPro provider lists are the primary source. Its
+    # thematic IPTV-org collection is retained as a manually selectable alternative.
+    for src in sorted(rec['sources'],key=lambda item:item['family']=='iptv-org'):
+        key=source_key(src);label='HLS · '+src['label'] if src['family']=='official-hls' else src['family'].upper()+(' · '+src['market'].upper() if src.get('market') else '')
+        if not any(k==key for k,_ in out):out.append((key,label))
+    return tuple(out)
+
+def lookup(row,key):
+    rec=_entry(row);matches=[s for s in rec['sources'] if source_key(s)==key]
+    if len(matches)!=1:raise ValueError('StreamPro source identity unavailable')
+    return matches[0]
+
+def auto_choices(row,keys):
+    if not keys:return ()
+    primary=lookup(row,keys[0]);
+    if not primary['tvg_id']:return (keys[0],)
+    return tuple(k for k in keys if (lambda s:(s['family'],s['tvg_id'])==(primary['family'],primary['tvg_id']))(lookup(row,k)))
+
+def checked_streampro_url(url):
+    # The native MediaSource contract allows 8192 bytes. Preserve the same
+    # public host/port/scheme checks for the exact provider-published URL.
+    return checked_url(url,media=True,http=True,max_length=8192,public_ipv4=True)
+
+def safe_streampro_url(url):
+    if safe_url(url):return True
+    if not isinstance(url,str) or len(url)<=2048:return False
+    try:checked_streampro_url(url);return True
+    except (ValueError,TypeError):return False
+
+def parse_entries(raw):
+    # Unqualified channels are permitted only with exact title + provider
+    # list + unchanged source fingerprint. No route guessing or rewriting.
+    if not isinstance(raw,bytes) or not 0<len(raw)<=LIMIT:raise ValueError('Invalid provider catalogue size')
+    lines=raw.decode('utf-8-sig').splitlines()
+    if not lines or not lines[0].strip().startswith('#EXTM3U'):raise ValueError('Invalid provider catalogue')
+    pending=None;rows=[]
+    for line in lines[1:]:
+        line=line.strip()
+        if line.startswith('#EXTINF:'):
+            index=delimiter(line);pending=None
+            if index<0:continue
+            attrs=dict(ATTR.findall(line[:index]));ident=text(attrs.get('tvg-id'),160);name=text(line[index+1:] or attrs.get('tvg-name'),120)
+            if name:pending=(ident,name,text(attrs.get('group-title'),120),text(attrs.get('tvg-logo'),2048),text(attrs.get('tvg-chno') or attrs.get('channel-number'),20))
+        elif line.startswith(('#KODIPROP','#EXTVLCOPT')):
+            if 'drm' in line.casefold() or 'license' in line.casefold():pending=None
+        elif line and not line.startswith('#'):
+            if pending and safe_streampro_url(line) and len(rows)<30000:rows.append(Entry(*pending,line))
+            pending=None
+    return tuple(rows)
+
+def _metadata(src,stop,fetch=None):
+    url=src['catalogue'];p=urlsplit(url)
+    if p.scheme!='https' or not p.hostname or p.query or p.fragment or p.username or p.password:raise ValueError('Invalid public catalogue metadata')
+    if fetch is not None:return parse_entries(fetch(url,LIMIT,stop))
+    with LOCK:
+        cached=CACHE.get(url)
+        if cached and monotonic()<cached[0]:CACHE.move_to_end(url);return cached[1]
+    request=PublicFetch(host_allowed=lambda host:host==p.hostname,redirects=False,budget=10,accept='application/x-mpegurl,text/plain')
+    effective,raw=request(url,LIMIT,stop)
+    if effective!=url:raise ValueError('Catalogue metadata origin changed')
+    rows=parse_entries(raw)
+    with LOCK:
+        CACHE[url]=(monotonic()+300,rows);CACHE.move_to_end(url)
+        while len(CACHE)>6:CACHE.popitem(last=False)
+    return rows
+
+def route(row,key,stop,fetch=None):
+    src=lookup(row,key)
+    if stop.is_set():raise InterruptedError()
+    if src['family']=='official-hls':
+        url=src['catalogue'];checked_url(url,media=True)
+        if sha256(url.encode()).hexdigest()!=src['route_sha256']:raise ValueError('Public alternate changed')
+        return url,'hls'
+    names={norm(n) for n in src['titles']};matches=[];quality_matches=[]
+    # A provider may change only the trailing resolution in a title while
+    # retaining its stable TVG identity. No cross-provider or title guessing.
+    quality_names={re.sub(r'\s+\(\d{3,4}[pi]\)$','',name) for name in names if re.search(r'\s+\(\d{3,4}[pi]\)$',name)} if src['family']=='iptv-org' and src['tvg_id'] else set()
+    for entry in _metadata(src,stop,fetch):
+        if entry.id!=src['tvg_id'] or RESTRICTED.search(entry.name) or RESTRICTED.search(entry.group):continue
+        name=norm(entry.name)
+        resolution_alias=(name not in names and bool(re.search(r'\s+\(\d{3,4}[pi]\)$',name)) and re.sub(r'\s+\(\d{3,4}[pi]\)$','',name) in quality_names)
+        if name not in names and not resolution_alias:continue
+        p=urlsplit(entry.url)
+        if p.scheme not in ('http','https') or not p.hostname or p.username or p.password or p.fragment or any(x in (p.path+'?'+p.query).lower() for x in ('widevine','playready','/drm/')):continue
+        sink=matches if name in names else quality_matches
+        if entry.url not in sink:sink.append(entry.url)
+    if not matches and len(quality_matches)==1:matches=quality_matches
+    if stop.is_set():raise InterruptedError()
+    exact=[u for u in matches if sha256(u.encode('utf-8')).hexdigest()==src['route_sha256']]
+    # Provider may rotate an address for the same exact TVG identity. No title
+    # substitution and no fallback to another unrelated provider ID.
+    candidates=exact if not src['tvg_id'] else exact or matches
+    if len(candidates)!=1:raise ValueError('StreamPro station missing or ambiguous')
+    return candidates[0],src['kind']
+
+
+def public_youtube_live_ref(address,stop,fetch=None):
+    """Resolve only the playlist's own verified public live reference/alias.
+    No search, title guessing, token acquisition or geography workarounds.
+    """
+    from . import youtube_live
+    from urllib.parse import urlunsplit
+    p=urlsplit(address);host=(p.hostname or '').lower()
+    if host=='m.youtube.com':address=urlunsplit((p.scheme,'www.youtube.com',p.path,p.query,''))
+    ref=youtube_live.youtube_ref(address,watch=True)
+    if ref is not None:
+        return youtube_live.channel_video(ref[1],stop) if ref[0]=='channel' else ref[1]
+    p=urlsplit(address)
+    # Legacy broadcaster vanity name, @handle, /c/name or /user/name /live.
+    if p.scheme!='https' or p.hostname not in youtube_live.YOUTUBE_HOSTS or p.query or p.fragment or not re.fullmatch(r'/(?:c/|user/)?@?[A-Za-z0-9._-]{1,100}/live/?',p.path):
+        raise ValueError('Unsupported public YouTube live reference')
+    if stop.is_set():raise InterruptedError()
+    request=fetch or PublicFetch(host_allowed=lambda h:h in youtube_live.YOUTUBE_HOSTS)
+    effective,raw=request(address,2*1024*1024,stop)
+    if urlsplit(effective).hostname not in youtube_live.YOUTUBE_HOSTS or stop.is_set():
+        if stop.is_set():raise InterruptedError()
+        raise ValueError('Unexpected public video origin')
+    body=raw.decode('utf-8',errors='replace');decoder=json.JSONDecoder();hits=set()
+    for match in list(re.finditer(r'ytInitialPlayerResponse\s*=\s*(?=\{)',body))[:4]:
+        try:doc,_=decoder.raw_decode(body,match.end())
+        except ValueError:continue
+        info=doc.get('videoDetails') or {} if isinstance(doc,dict) else {}
+        if not isinstance(info,dict) or info.get('isLive') is not True:continue
+        vid,channel=info.get('videoId'),info.get('channelId')
+        if isinstance(vid,str) and youtube_live.ID.fullmatch(vid) and isinstance(channel,str) and youtube_live.CHANNEL.fullmatch(channel):hits.add((vid,channel))
+    if len(hits)!=1:raise ValueError('No unambiguous current public live video')
+    vid,channel=next(iter(hits));redirected=youtube_live.youtube_ref(effective,watch=True)
+    if redirected is not None and redirected not in (('video',vid),('channel',channel)):raise ValueError('Public live reference changed')
+    return vid
