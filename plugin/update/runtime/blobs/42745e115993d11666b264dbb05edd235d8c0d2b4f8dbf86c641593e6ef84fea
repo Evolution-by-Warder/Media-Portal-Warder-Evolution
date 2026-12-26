@@ -1,0 +1,99 @@
+"""Documented local external-player M3U interface of an installed provider.
+The provider retains stream access, resolver, and playback authorization.
+No tokens or protected media are fetched here; only the selected country list.
+"""
+from importlib import import_module
+from importlib.util import find_spec
+from threading import RLock
+from time import monotonic
+from urllib.parse import urlencode,urlsplit,parse_qs
+from urllib.request import build_opener,ProxyHandler,HTTPRedirectHandler,Request
+from urllib.error import HTTPError
+from functools import lru_cache
+from . import partner_origin
+
+PLUGIN='Plugins.Extensions.vavoo'
+BASE='http://127.0.0.1:4323'
+LIMIT=2*1024*1024
+LOCK=RLock();CACHE={}
+class ProviderAccessDenied(PermissionError):pass
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):return None
+
+@lru_cache(maxsize=1)
+def available():
+    try:return find_spec(PLUGIN) is not None
+    except (ImportError,ValueError,AttributeError):return False
+
+def eligible(row):
+    return partner_origin.auto_eligible(row) and available()
+
+def _parental_allowed(row,group):
+    # Use the provider's own parental decision; no reading or bypassing PINs.
+    store=import_module(PLUGIN+'.vavoo_store')
+    check=getattr(store,'needs_pin_for_channel',None)
+    if not callable(check) or check(row[1],group,row[3].get('category','')):
+        raise ProviderAccessDenied('Provider channel is locked')
+
+def _playlist(group,stop,fetch=None):
+    if stop.is_set():raise InterruptedError()
+    url=BASE+'/playlist.m3u?'+urlencode({'country':group})
+    if fetch is not None:return fetch(url,LIMIT,stop)
+    with LOCK:
+        cached=CACHE.get(group)
+        if cached and monotonic()<cached[0]:return cached[1]
+        opener=build_opener(ProxyHandler({}),NoRedirect())
+        try:
+            with opener.open(Request(url,headers={'Accept':'audio/x-mpegurl'}),timeout=3) as reply:
+                if reply.geturl()!=url:raise ValueError('Unexpected local playlist origin')
+                raw=reply.read(LIMIT+1)
+        except HTTPError as error:
+            if error.code in (401,403):raise ProviderAccessDenied('Provider playlist requires authorization') from None
+            raise
+        if len(raw)>LIMIT:raise ValueError('Provider playlist too large')
+        if stop.is_set():raise InterruptedError()
+        if len(CACHE)>=64:CACHE.clear()
+        CACHE[group]=(monotonic()+300,raw)
+        return raw
+
+def _candidate(url):
+    try:
+        p=urlsplit(url)
+        if p.scheme!='http' or p.hostname!='127.0.0.1' or p.port!=4323 or p.path!='/vavoo' or p.username or p.password or p.fragment:return None
+        q=parse_qs(p.query,strict_parsing=True)
+        if set(q)!={'channel'} or len(q['channel'])!=1:return None
+        return q['channel'][0]
+    except ValueError:return None
+
+def select(row,raw,preferred=()):
+    if not isinstance(raw,bytes) or len(raw)>LIMIT:raise ValueError('Invalid local provider playlist')
+    lines=raw.decode('utf-8-sig').splitlines()
+    if not lines or lines[0].strip()!='#EXTM3U':raise ValueError('Invalid local provider playlist')
+    label=None;matches={}
+    for line in lines[1:]:
+        line=line.strip()
+        if line.startswith('#EXTINF:'):
+            label=line.split(',',1)[1] if ',' in line else None
+        elif line and not line.startswith('#'):
+            ident=_candidate(line)
+            if label and not partner_origin.BLOCKED.search(label) and partner_origin.norm(label)==partner_origin.norm(row[1]) and ident:
+                matches.setdefault(ident,set()).add(line)
+            label=None
+    for ident in preferred:
+        urls=matches.get(ident,set())
+        if len(urls)==1:return next(iter(urls))
+    if len(matches)==1 and len(next(iter(matches.values())))==1:return next(iter(next(iter(matches.values()))))
+    raise ValueError('No unambiguous exact provider playlist station')
+
+def resolve(row,stop,fetch=None,parental=None):
+    if not partner_origin.auto_eligible(row):raise ValueError('Invalid provider station')
+    group=partner_origin.COUNTRIES[row[3]['country']]
+    meta=row[3];preferred=[meta['partner_source'],*meta.get('partner_alternates',())]
+    entry=partner_origin._entry(row)
+    if entry:
+        preferred=list(dict.fromkeys([*entry['origins'].get('vavoo',()),*preferred]))
+        groups={entry.get('groups',{}).get('vavoo:'+i,group) for i in entry['origins'].get('vavoo',())}
+        if len(groups)==1:group=next(iter(groups))
+    (parental or _parental_allowed)(row,group)
+    return select(row,_playlist(group,stop,fetch),preferred)
