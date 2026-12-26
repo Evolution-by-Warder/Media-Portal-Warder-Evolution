@@ -1,0 +1,51 @@
+"""Typed public sources. Compatibility data can be shipped separately from the IPK."""
+from urllib.parse import urlsplit
+import re
+from .preview_hls import checked_url, public_addresses
+from .mjpeg import camera_url
+
+KINDS = {"hls":"HLS","dash":"DASH","ts":"MPEG-TS","mp4":"MP4","mjpeg":"MJPEG"}
+# HTTP is only accepted for sources the user explicitly opens; previews still use TLS.
+def media_url(value):
+    return checked_url(value, media=True, http=True)
+
+def source_list(raw):
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 6:
+        raise ValueError("Invalid media sources")
+    result=[]
+    for item in raw:
+        if not isinstance(item,dict) or set(item)!={"type","url"} or item["type"] not in KINDS:
+            raise ValueError("Invalid media format")
+        (camera_url if item["type"]=="mjpeg" else media_url)(item["url"])
+        if (item["type"],item["url"]) not in result:
+            result.append((item["type"],item["url"]))
+    return tuple(result)
+
+def sources(row):
+    seen=set()
+    for kind,url in ((("hls",row[2]),) if row[2] else ()) + row[3].get("media_sources",()):
+        if url not in seen:
+            seen.add(url)
+            yield kind,url
+
+def preview_url(row):
+    for kind,url in sources(row):
+        if kind=="hls":
+            try: checked_url(url,media=True)
+            except ValueError: continue
+            return url
+    return None
+
+def transport(row):
+    return next((KINDS[kind] for kind,_ in sources(row)),"")
+
+def resolved_public(row, stop):
+    """Check direct media in the worker, not in the Enigma2 GUI thread."""
+    for kind,url in sources(row):
+        if stop.is_set(): return
+        if kind=="mjpeg": continue
+        try:
+            p=media_url(url)
+            public_addresses(p.hostname,port=p.port or (443 if p.scheme=="https" else 80))
+        except (OSError,ValueError): continue
+        yield url

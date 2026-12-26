@@ -1,0 +1,282 @@
+"""Lossless direct MP3 / ADTS AAC radio recording. Unsupported inputs use Streamripper.
+The ICY boundary is an approximation of the transmitted song transition.
+No additional artwork requests and no audio decoding or transcoding.
+"""
+import hashlib
+import os
+import pathlib
+import re
+import signal
+import stat
+import struct
+import sys
+import time
+import uuid
+from urllib.request import Request
+
+if not __package__:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+    from WarderRadio.metadata import _open_icy, parse_icy
+    from WarderRadio.model import stream_url, search_key
+    from WarderRadio import song_identity
+else:
+    from .metadata import _open_icy, parse_icy
+    from .model import stream_url, search_key
+    from . import song_identity
+
+STOP=False
+MAX_ART=1024*1024
+MIN_FREE=100*1024*1024
+CACHE='/tmp/warder-radio-covers'
+
+def stop_signal(signum, frame):
+    global STOP
+    STOP=True
+
+def frame_header(buf, pos=0):
+    """MP3 Layer III only, MPEG 1/2/2.5. Free-format not supported."""
+    if len(buf)-pos<4:return None
+    h=int.from_bytes(buf[pos:pos+4],'big')
+    if h & 0xffe00000!=0xffe00000:return None
+    ver=(h>>19)&3;layer=(h>>17)&3; bi=(h>>12)&15; sr=(h>>10)&3
+    if ver==1 or layer!=1 or bi in (0,15) or sr==3:return None
+    sample=(44100,48000,32000)[sr]//({3:1,2:2,0:4}[ver])
+    table=(0,32,40,48,56,64,80,96,112,128,160,192,224,256,320) if ver==3 else (0,8,16,24,32,40,48,56,64,80,96,112,128,144,160)
+    size=((144000 if ver==3 else 72000)*table[bi])//sample+((h>>9)&1)
+    return (size,ver,sample) if 24<=size<=2000 else None
+
+def adts_header(buf,pos=0):
+    """AAC/HE-AAC ADTS transport frame, including CRC when present."""
+    if len(buf)-pos<7:return None
+    h=buf[pos:pos+7]
+    if h[0]!=0xff or h[1]&0xf6!=0xf0:return None
+    rate_index=(h[2]>>2)&15
+    if rate_index>12:return None
+    header=7 if h[1]&1 else 9
+    size=((h[3]&3)<<11)|(h[4]<<3)|(h[5]>>5)
+    if not header<size<=8191:return None
+    # Require consistent MPEG version and sampling index at acquisition.
+    return size,(h[1]>>3)&1,rate_index
+
+def looks_adts(buf):
+    # A mere sync word can occur in MP3 payload. Two consecutive consistent
+    # frame headers are required before reclassifying a mislabelled stream.
+    for i in range(max(0,len(buf)-6)):
+        h=adts_header(buf,i)
+        if h:
+            nxt=adts_header(buf,i+h[0])
+            if nxt and nxt[1:]==h[1:]:return True
+    return False
+
+class Frames:
+    def __init__(self,header=frame_header,min_header=4):
+        self.buf=bytearray();self.locked=False;self.dropped=0;self.header=header;self.min_header=min_header
+    def push(self, data, final=False):
+        self.buf.extend(data)
+        pos=0
+        while len(self.buf)-pos>=self.min_header:
+            h=self.header(self.buf,pos)
+            if not h:
+                self.locked=False;pos+=1;self.dropped+=1
+                if self.dropped>65536:raise ValueError('Not a direct framed audio stream')
+                continue
+            size,version,rate=h
+            if len(self.buf)-pos<size+(0 if final and self.locked else self.min_header):break
+            if not self.locked:
+                nxt=self.header(self.buf,pos+size)
+                if nxt is None or nxt[1:]!=(version,rate):
+                    pos+=1;self.dropped+=1
+                    if self.dropped>65536:raise ValueError('Not a direct framed audio stream')
+                    continue
+                self.locked=True
+            frame=bytes(self.buf[pos:pos+size]);pos+=size
+            yield frame
+        if pos:del self.buf[:pos]
+
+def syncsafe(n):
+    if not 0<=n<1<<28:raise ValueError('ID3 too large')
+    return bytes((n>>21&127,n>>14&127,n>>7&127,n&127))
+
+def id3(artist,title,picture=b''):
+    def frame(kind,data):
+        return kind+struct.pack('>I',len(data))+b'\0\0'+data
+    blocks=[]
+    for kind,value in ((b'TPE1',artist),(b'TIT2',title)):
+        if value:blocks.append(frame(kind,b'\x01'+value.encode('utf-16')+b'\0\0'))
+    if picture:blocks.append(frame(b'APIC',b'\0image/jpeg\0\x03\0'+picture))
+    payload=b''.join(blocks)
+    return b'ID3\x03\0\0'+syncsafe(len(payload))+payload
+
+def cover_cache_key(artist,title):
+    if not artist or not title:return ''
+    # Match the existing cover worker's exact cache key.
+    artist=str(artist).replace('_',' ')
+    title=re.sub(r'^\s*\d{1,3}[.)]\s+(?=[^\d\s])','',str(title).replace('_',' '))
+    if song_identity.norm(artist)=='rust 2 dust':artist='Rust2Dust'
+    artist,title=song_identity.query_pair(artist,title)
+    return hashlib.sha256((song_identity.norm(artist)+'|'+song_identity.norm(title)).encode()).hexdigest()
+
+def cached_cover(artist,title,cache=CACHE,kind='album'):
+    key=cover_cache_key(artist,title)
+    if not key or kind not in ('album','performer','artist'):return b''
+    dfd=None
+    try:
+        dfd=os.open(cache,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        fd=os.open(key+'-'+kind+'.jpg',os.O_RDONLY|os.O_NOFOLLOW,dir_fd=dfd)
+        with os.fdopen(fd,'rb') as f:
+            s=os.fstat(f.fileno())
+            if not stat.S_ISREG(s.st_mode) or not 0<s.st_size<=MAX_ART:return b''
+            raw=f.read(MAX_ART+1)
+        return raw if len(raw)<=MAX_ART and raw.startswith(b'\xff\xd8\xff') and raw.endswith(b'\xff\xd9') else b''
+    except OSError:return b''
+    finally:
+        if dfd is not None:os.close(dfd)
+
+def safe_name(t):
+    # Bound the filename by UTF-8 bytes; remove separators and control characters.
+    t=re.sub(r'[\x00-\x1f\x7f\\/:*?"<>|]+',' ',str(t)).strip(' .')
+    return t.encode('utf-8')[:120].decode('utf-8','ignore').strip(' .') or 'Radio'
+
+class TrackWriter:
+    def __init__(self, directory, station, cover=cached_cover,extension='.mp3'):
+        if extension not in ('.mp3','.aac'):raise ValueError('Unsupported framed format')
+        self.directory=directory; self.station=station;self.cover=cover;self.extension=extension
+        self.dfd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        self.file=None;self.pair=('', '');self.wanted=('', '');self.count=0;self.bytes=0;self.last_check=0
+        self.prefix=time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]
+        self.name=None;self.has_cover=False
+    def song(self, artist,title):
+        if title and search_key(title)!=search_key(self.station):
+            self.wanted=(artist,title)
+    def rotate(self):
+        self.close_track()
+        self.pair=self.wanted; a,t=self.pair;self.count+=1
+        self.name=self.prefix+'-%03d '%self.count+safe_name((' - '.join(x for x in (a,t) if x)) or self.station)+self.extension
+        picture=self.cover(a,t);self.has_cover=bool(picture)
+        fd=os.open(self.name+'.part',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=self.dfd)
+        self.file=os.fdopen(fd,'wb')
+        # MP3 retains the original ID3 handling; ADTS is published as the
+        # original raw AAC frames without inserting a foreign header.
+        if self.extension=='.mp3':self.file.write(id3(a,t or self.station,picture))
+    def write(self, frame):
+        if self.bytes-self.last_check>=1024*1024 or self.bytes==0:
+            s=os.fstatvfs(self.dfd)
+            if s.f_bavail*s.f_frsize<MIN_FREE:raise OSError('Not enough free space')
+            self.last_check=self.bytes
+        if self.file is None or tuple(map(search_key,self.pair))!=tuple(map(search_key,self.wanted)):self.rotate()
+        self.file.write(frame);self.bytes+=len(frame)
+    def close_track(self):
+        if self.file is None:return
+        try:
+            self.file.flush();os.fsync(self.file.fileno())
+        finally:
+            self.file.close();self.file=None
+        # Publish only a fully flushed audio inode; never overwrite existing recordings.
+        os.link(self.name+'.part',self.name,src_dir_fd=self.dfd,dst_dir_fd=self.dfd,follow_symlinks=False)
+        os.unlink(self.name+'.part',dir_fd=self.dfd);os.fsync(self.dfd)
+        # Copy a cover only if the existing playback cache has the matching album.
+        # If it arrived after the first frames, the sidecar still survives.
+        raw=self.cover(*self.pair)
+        suffix='.jpg'
+        if not raw and self.cover is cached_cover:
+            # Preserve the already displayed artist fallback, distinctly named.
+            for kind in ('performer','artist'):
+                raw=cached_cover(*self.pair,kind=kind)
+                if raw:
+                    suffix='.artist.jpg';break
+        if not raw:return
+        try:
+            try:os.mkdir('cover',0o755,dir_fd=self.dfd)
+            except FileExistsError:pass
+            cfd=os.open('cover',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=self.dfd)
+            try:
+                fd=os.open(self.name[:-4]+suffix,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644,dir_fd=cfd)
+                with os.fdopen(fd,'wb') as f:f.write(raw)
+            finally:os.close(cfd)
+        except OSError:pass # Audio is already complete; never discard it.
+    def close(self):
+        try:self.close_track()
+        finally:os.close(self.dfd)
+
+def record(url, directory, station, charset=None, opener=_open_icy, cover=cached_cover):
+    """Return whether complete native audio frames were written. Never transcode."""
+    frames=Frames();writer=None; initial=[];initial_bytes=0;pending=('','');extension='.mp3';first_chunk=True
+    def flush_initial():
+        nonlocal writer,initial_bytes
+        if not initial:return
+        buffered=initial[:];initial.clear();initial_bytes=0
+        if writer is None:writer=TrackWriter(directory,station,cover,extension)
+        writer.song(*pending)
+        for frame in buffered:writer.write(frame)
+    try:
+        with opener(Request(stream_url(url),headers={'Icy-MetaData':'1','User-Agent':'WarderRadio','Connection':'close'}),timeout=2.0) as response:
+            mime=response.headers.get('content-type','').split(';',1)[0].strip().lower()
+            if mime in ('audio/aac','audio/aacp','audio/x-aac','audio/x-aacp','audio/x-hx-aac-adts','audio/adts'):
+                extension='.aac';frames=Frames(adts_header,7)
+            elif mime not in ('audio/mpeg','audio/mp3','audio/x-mp3','application/octet-stream',''):return False
+            try:interval=int(response.headers.get('icy-metaint','0'))
+            except (TypeError,ValueError):return False
+            if not 0<=interval<=256*1024:return False
+            declared=response.headers.get('icy-charset')
+            remaining=interval
+            def take(n):
+                chunks=[]
+                while n and not STOP:
+                    v=response.read(min(n,4096))
+                    if not v:break
+                    chunks.append(v);n-=len(v)
+                return b''.join(chunks)
+            while not STOP:
+                if interval and remaining==0:
+                    length=take(1)
+                    if not length:break
+                    payload=take(length[0]*16)
+                    if len(payload)!=length[0]*16:break
+                    if payload:
+                        pair=parse_icy(payload,charset,declared)
+                        if pair[1] and search_key(pair[1])!=search_key(station):
+                            pending=pair
+                            flush_initial()
+                    remaining=interval
+                size=min(4096,remaining) if interval else 4096
+                chunk=take(size)
+                if not chunk:break
+                if interval:remaining-=len(chunk)
+                if first_chunk:
+                    first_chunk=False
+                    if extension=='.mp3' and looks_adts(chunk):extension='.aac';frames=Frames(adts_header,7)
+                for frame in frames.push(chunk):
+                    # Up to two maximum ICY intervals (512 KiB) of complete
+                    # frames: no separate, unlabelled startup fragment.
+                    if interval and writer is None and not pending[1]:
+                        initial.append(frame);initial_bytes+=len(frame)
+                        if initial_bytes>=512*1024:flush_initial()
+                        continue
+                    if writer is None:writer=TrackWriter(directory,station,cover,extension)
+                    writer.song(*pending);writer.write(frame)
+            for frame in frames.push(b'',final=True):
+                if writer is None:
+                    initial.append(frame)
+                else:writer.write(frame)
+            flush_initial()
+        return bool(writer and writer.bytes)
+    except Exception:
+        # Never discard buffered valid audio on a broken connection.
+        if initial and writer is None:flush_initial()
+        if writer is not None:raise
+        return False
+    finally:
+        if writer:writer.close()
+
+def main(record_func=record,no_audio_code=0):
+    if len(sys.argv)!=6:return 2
+    url,directory,station,charset,fallback=sys.argv[1:]
+    signal.signal(signal.SIGTERM,stop_signal)
+    signal.signal(signal.SIGINT,stop_signal)
+    if record_func(url,directory,station,charset or None):return 0
+    if STOP:return no_audio_code
+    if fallback:
+        os.execv(fallback,[fallback,stream_url(url),'-d',directory,'-s','-u','WarderRadio'])
+    return 3
+
+if __name__=='__main__':sys.exit(main())

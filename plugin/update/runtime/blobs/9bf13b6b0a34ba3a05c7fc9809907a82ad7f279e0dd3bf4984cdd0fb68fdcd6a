@@ -1,0 +1,58 @@
+"""One private Portal location; transition only at the stable bootstrap.
+Do not merge, rewrite, remove or copy any account, library or credential file.
+"""
+from pathlib import Path
+import os,stat
+
+PARENT=Path('/etc/enigma2')
+OLD_NAME='WarderMediaPortal'
+NEW_NAME='warder-mediaportal'
+LEGACY=PARENT/OLD_NAME
+CANONICAL=PARENT/NEW_NAME
+
+def _state(path):
+    try:info=path.lstat()
+    except FileNotFoundError:return False
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o700:
+        raise OSError('Unsafe Media Portal configuration directory')
+    return True
+
+def active_root(parent=PARENT):
+    parent=Path(parent);old,new=parent/OLD_NAME,parent/NEW_NAME
+    a,b=_state(old),_state(new)
+    if a and b:raise OSError('Two Media Portal configuration directories exist')
+    # The private test bootstrap still runs against the existing directory.
+    # Fresh installations use the canonical name.
+    return old if a else new
+
+def migrate(parent=PARENT):
+    """Call before opening any Portal controllers at stable GUI startup."""
+    parent=Path(parent);old,new=parent/OLD_NAME,parent/NEW_NAME
+    fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        # Only the stable entry point moves the tree, not the hot updater.
+        a,b=_state(old),_state(new)
+        if a and b:raise OSError('Two Media Portal configuration directories exist')
+        if a:
+            # One same-filesystem directory rename preserves every inode,
+            # byte and permission, including data unknown to this release.
+            os.rename(OLD_NAME,NEW_NAME,src_dir_fd=fd,dst_dir_fd=fd)
+            os.fsync(fd)
+        return new
+    finally:os.close(fd)
+
+def stable_account_root(root):
+    """Keep the original opaque source ID for an already-known Portal account."""
+    root=Path(root)
+    return LEGACY/'iptv' if root==CANONICAL/'iptv' else root
+
+def playlist_path(value,parent=PARENT):
+    """Resolve an old absolute local playlist path without rewriting its identity."""
+    path=Path(value);parent=Path(parent);old,new=parent/OLD_NAME,parent/NEW_NAME
+    try:relative=path.relative_to(old)
+    except ValueError:return path
+    if not relative.parts or '..' in relative.parts:return path
+    if not _state(old) and _state(new):return new/relative
+    return path
+
+ROOT=active_root()

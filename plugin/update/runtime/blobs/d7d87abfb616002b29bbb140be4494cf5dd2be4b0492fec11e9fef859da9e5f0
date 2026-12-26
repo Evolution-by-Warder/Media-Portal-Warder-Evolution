@@ -1,0 +1,284 @@
+"""Resolve Czech Television's public live manifest when the user presses OK."""
+import json
+import re
+import ssl
+import unicodedata
+from uuid import uuid4
+from time import monotonic
+from urllib.parse import parse_qs, urlencode
+
+from .preview_hls import PublicFetch, PublicHTTPS, checked_url, public_addresses
+class CtUnavailable(ValueError):
+    """The broadcaster declined this programme for this client."""
+    pass
+
+ORIGIN = "api.ceskatelevize.cz"
+CDN = "ivys-nw-cdn.o2tv.cz"
+ENDPOINT = "https://" + ORIGIN + "/video/v1/playlist-live/v1/stream-data/channel/"
+PLUS = "SPORT_PLUS"
+LEGACY_24 = "tvg:cz:bidi8yaoxl4vbi"
+# Technical identity mapping only. Display names and the list live in catalog.json.
+CHANNELS = {
+    'CH_1': 'ct1',
+    'CH_1_JM': 'ct1-brno',
+    'CH_1_SM': 'ct1-ostrava',
+    'CH_1_JZC': 'ct1-jihozapadni-cechy',
+    'CH_1_SVC': 'ct1-severovychodni-cechy',
+    'CH_24': 'ct24',
+    PLUS: 'sport-plus',
+    'CH_2': 'ct2',
+    'CH_4': 'sport',
+    'CH_5': 'decko',
+}
+
+_EXTRA_ID = re.compile(r"CH_(?:2[5-9]|3[0-2]|MOB_01|MP_0[1-8])\Z")
+_GUIDE = """query LiveBroadcastFind {
+ liveBroadcastFind {
+  id slug current { idec sidp channel encoder isExtra isPlayable channelSettings { channelName } }
+  next { channel encoder channelSettings { channelName } }
+ }
+}"""
+
+def official_ct_row(row):
+    if row[0] != LEGACY_24 or row[3].get("country") != "Česko":
+        return row
+    return (row[0], row[1], None, {**row[3], "ct_id": "CH_24", "provider": "Česká televize"})
+
+def ct_channel(row):
+    return row[3].get("ct_id")
+
+def _guide(stop):
+    if stop.is_set():
+        raise InterruptedError()
+    params = urlencode({"client": "iVysilaniWeb", "version":"1.167.1", "use-new-playability": "true"})
+    body = json.dumps({"operationName":"LiveBroadcastFind", "query":_GUIDE, "variables":{}})
+    conn = PublicHTTPS(ORIGIN,public_addresses(ORIGIN),ssl.create_default_context())
+    deadline=monotonic()+7
+    try:
+        conn.request("POST","/graphql/?"+params,body=body,
+                     headers={"User-Agent":"Warder-Live-TV","Content-Type":"application/json"})
+        with conn.getresponse() as res:
+            if res.status != 200:
+                raise ValueError("ČT guide HTTP %d" % res.status)
+            raw = bytearray()
+            while not stop.is_set() and monotonic()<deadline:
+                part = res.read1(min(65536, 524289-len(raw)))
+                if not part:
+                    return json.loads(raw)
+                raw.extend(part)
+                if len(raw)>524288:
+                    raise ValueError("ČT guide too large")
+            raise InterruptedError()
+    finally:
+        conn.close()
+
+def _json_at(url, stop, fetch):
+    effective, raw = fetch(url, 256 * 1024, stop)
+    if stop.is_set() or checked_url(effective).hostname != ORIGIN:
+        raise ValueError("Invalid ČT API response")
+    data = json.loads(raw)
+    if not isinstance(data,dict):
+        raise ValueError("Invalid ČT metadata")
+    return data
+
+def _tag(value):
+    norm = unicodedata.normalize("NFKD", str(value or "")).casefold()
+    return "".join(c for c in norm if c.isascii() and (c.isalnum() or c=="+"))
+
+_NAMES = {
+    "CH_1": {"ct1","jednicka","ct1praha"},
+    "CH_1_JM": {"ct1brno","ct1jm","i1jm","ct1jiznimorava"},
+    "CH_1_SM": {"ct1ostrava","ct1sm","i1sm","ct1severnimorava"},
+    "CH_1_JZC": {"ct1jihozapadnicechy","ct1jzc"},
+    "CH_1_SVC": {"ct1severovychodnicechy","ct1svc"},
+    "CH_2": {"ct2","dvojka"},
+    "CH_24": {"ct24"},
+    "CH_4": {"ctsport","ct4"},
+    "CH_5": {"ctd","decko","ctdecko","ctart","art","ctdart","ch6"},
+    PLUS: {"ctsportextra","ctsportplus","ctsport+","sportplus","sportextra"},
+}
+_REGIONS = ("CH_1_JM","CH_1_SM","CH_1_JZC","CH_1_SVC")
+
+def _tags(item,row):
+    settings = row.get("channelSettings")
+    settings = settings if isinstance(settings,dict) else {}
+    return {_tag(value) for value in (item.get("id"), item.get("slug"), row.get("encoder"),
+                                      row.get("channel"), settings.get("channelName"))}
+
+def _matches(number,item,row):
+    tags=_tags(item,row)
+    if number==PLUS:
+        return bool(tags & _NAMES[PLUS]) or (row.get("isExtra") is True
+                    and bool(_EXTRA_ID.fullmatch(str(row.get("encoder") or ""))))
+    if number=="CH_1" and any(tags & _NAMES[k] or _tag(k) in tags for k in _REGIONS):
+        return False
+    return bool(tags & (_NAMES[number] | {_tag(number)}))
+
+def _matching_encoder(number, channel):
+    if not isinstance(channel,str): return False
+    if number==PLUS: return bool(_EXTRA_ID.fullmatch(channel))
+    return channel==number or (number=="CH_5" and channel=="CH_6")
+
+def _current_channels(number, stop, fetch, guide):
+    document = guide(stop)
+    if not isinstance(document,dict) or document.get("errors") or not isinstance(document.get("data"),dict):
+        raise ValueError("Missing ČT guide")
+    entries=document["data"].get("liveBroadcastFind")
+    if not isinstance(entries,list):
+        raise ValueError("Invalid ČT guide")
+    matched=False
+    seen=set()
+    for item in entries[:100]:
+        if stop.is_set():
+            raise InterruptedError()
+        if not isinstance(item,dict):
+            continue
+        row=item.get("current")
+        following=item.get("next")
+        if not isinstance(row,dict): row={}
+        if not (_matches(number,item,row) or
+                isinstance(following,dict) and _matches(number,item,following)):
+            continue
+        matched=True
+        if row.get("isPlayable") is not True:
+            continue
+        identifier=row.get("idec")
+        sidp=row.get("sidp")
+        channel=row.get("encoder")
+        if not (sidp and len(str(sidp))>1) and re.fullmatch(r"[0-9]{6,20}",str(identifier)):
+            metadata=_json_at("https://"+ORIGIN+"/video/v1/playlist-vod/v1/stream-data/media/external/"+str(identifier)+"?"
+                              +urlencode({"canPlayDrm":"false","streamType":"dash","quality":"web",
+                                          "origin":"ivysilani","usePlayability":"true"}),stop,fetch)
+            urls=metadata.get("streamUrls") or {}
+            if urls.get("isBlocked") is True:
+                continue
+            channel=metadata.get("platformChannel")
+        if _matching_encoder(number,channel):
+            if channel not in seen:
+                seen.add(channel)
+                yield channel
+            continue
+        if number != PLUS:
+            raise ValueError("Unexpected ČT encoder")
+    if seen:
+        return
+    if matched or number==PLUS:
+        raise CtUnavailable("No current ČT programme is offered online")
+    if number in _REGIONS:
+        # Regional pages may be absent from the shared guide.
+        yield number
+        return
+    raise ValueError("ČT channel not present in the official guide")
+
+def _current_channel(number, stop, fetch, guide):
+    return next(_current_channels(number, stop, fetch, guide))
+
+class CtRightsSlate(str):
+    """The broadcaster's own placeholder video, distinct from a live programme."""
+
+
+_RIGHTS_ASSETS = {
+    "CH_1": "61924494878557727",
+    "CH_2": "61924494878557731",
+    "CH_4": "61924494878557744",
+    "CH_5": "61924494878557748",
+}
+
+def _stream_data(number, fmt, stop, fetch):
+    params={"canPlayDrm":"false","streamType":fmt,"quality":"web","maxQualityCount":5}
+    if fmt=="dash":
+        params["sessionId"]=str(uuid4())
+    else:
+        params["origin"]="ivysilani"
+    data = _json_at(ENDPOINT + number + "?" + urlencode(params), stop, fetch)
+    urls = data.get("streamUrls")
+    if not isinstance(urls, dict):
+        raise ValueError("Missing ČT stream metadata")
+    return urls
+
+def _rights_clip(number, fmt, urls):
+    asset = _RIGHTS_ASSETS.get(number)
+    uri = urls.get("main")
+    if not asset or urls.get("isBlocked") is not True or not isinstance(uri, str):
+        return None
+    destination = checked_url(uri)
+    if destination.hostname != CDN or destination.path != "/cdn/uri/get/":
+        return None
+    fields = parse_qs(destination.query)
+    if (fields.get("contentType") != ["vod"] or fields.get("contentId") != [asset]
+            or fields.get("streamType") != [fmt]):
+        return None
+    return CtRightsSlate(uri)
+
+def _resolve(number, fmt, stop, fetch, allow_slate=False):
+    urls = _stream_data(number, fmt, stop, fetch)
+    if urls.get("isBlocked") is True:
+        clip = _rights_clip(number, fmt, urls) if allow_slate else None
+        if clip is not None and fmt == "dash":
+            # Use only the same ČT placeholder asset in the HLS format used by the
+            # reference player; never play a timeshift URL or a different asset.
+            clip = _rights_clip(number, "hls", _stream_data(number, "hls", stop, fetch))
+        if clip is not None:
+            return clip
+        raise CtUnavailable("ČT does not offer this programme online")
+    if urls.get("isBlocked") is not False:
+        raise ValueError("Unknown ČT availability")
+    uri = urls.get("main")
+    destination = checked_url(uri)
+    suffix = ".m3u8" if fmt == "hls" else ".mpd"
+    if destination.hostname != CDN or not (destination.path=="/cdn/uri/get/" or destination.path.lower().endswith(suffix)):
+        raise ValueError("Unexpected ČT manifest")
+    return uri
+
+
+def ct_stream_format(number):
+    if number is None:
+        return None
+    return "dash" if number in {"CH_1", "CH_2", "CH_4", "CH_5", PLUS} else "hls"
+
+def _playback_source(number, stop, fetch, guide):
+    if number in {"CH_1", "CH_2", "CH_4"}:
+        # Keep each national live channel's own encoder.
+        return number, ct_stream_format(number)
+    channel = _current_channel(number, stop, fetch, guide)
+    return channel, ct_stream_format(number)
+
+def resolve_ct(number, stop, fetch=None, guide=None, *, allow_slate=False):
+    if number not in CHANNELS or stop.is_set():
+        raise ValueError("Invalid ČT selection")
+    fetch = fetch or PublicFetch(host_allowed=lambda host: host == ORIGIN)
+    guide = guide or _guide
+    if number == PLUS:
+        for channel in _current_channels(number, stop, fetch, guide):
+            try:
+                return _resolve(channel, ct_stream_format(number), stop, fetch)
+            except CtUnavailable:
+                # A denial applies to this event. Only try another distinct
+                # event offered by the guide, never another route for this one.
+                continue
+        raise CtUnavailable("No current ČT sport Plus stream is available")
+    current_guide = []
+    def load_guide(event):
+        if not current_guide:
+            current_guide.append(guide(event))
+        return current_guide[0]
+    try:
+        channel, fmt = _playback_source(number, stop, fetch, load_guide)
+    except CtUnavailable:
+        # A non-playable ČT :D EPG entry can still have an official rights clip.
+        # This branch can never return a live stream.
+        if allow_slate and number == "CH_5" and current_guide:
+            for item in current_guide[0]["data"]["liveBroadcastFind"][:100]:
+                if not isinstance(item, dict):
+                    continue
+                row = item.get("current")
+                if isinstance(row, dict) and row.get("encoder") == "CH_5" and _matches(number, item, row):
+                    clip = _rights_clip("CH_5", "hls", _stream_data("CH_5", "hls", stop, fetch))
+                    if clip is not None:
+                        return clip
+                    break
+        raise
+    return _resolve(channel, fmt, stop, fetch, allow_slate=allow_slate)
+
+def resolve_ct_playback(number, stop):
+    return resolve_ct(number, stop, allow_slate=True)

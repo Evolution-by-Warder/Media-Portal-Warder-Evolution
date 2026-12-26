@@ -1,0 +1,129 @@
+"""Experimental, single-session HTTPS media relay for credential-private Enigma2 references.
+
+An explicitly selected, previously resolved subscriber media URL is the only upstream.
+No open forward proxy, no redirect, no playlists/DRM processing, no external listener.
+Only direct MPEG-TS/video file GET/HEAD and single typed Range are implemented.
+Stop when the player exits, do not persist or log the source URL.
+"""
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import re, secrets, ssl, threading
+from urllib.parse import urlsplit
+
+class RelayError(RuntimeError):pass
+
+def _source(url):
+    if not isinstance(url,str) or len(url)>8192 or any(ord(c)<33 or ord(c)==127 for c in url) or "\\" in url:
+        raise RelayError("Neplatný zdroj prehrávania")
+    try:
+        p=urlsplit(url);port=p.port
+    except ValueError:raise RelayError("Neplatný zdroj prehrávania") from None
+    if p.scheme!="https" or not p.hostname or p.username is not None or p.password is not None or p.fragment or port==0 or not p.path:
+        raise RelayError("Vyžaduje sa platný HTTPS video zdroj")
+    return p
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads=True
+    allow_reuse_address=False
+    def handle_error(self,request,client_address):pass
+
+class PrivateMediaRelay:
+    def __init__(self,url,*,ca_file=None,timeout=8):
+        self._source=_source(url)
+        self._context=ssl.create_default_context(cafile=ca_file)
+        self._context.minimum_version=ssl.TLSVersion.TLSv1_2
+        self._timeout=max(1,min(30,float(timeout)))
+        self._token=secrets.token_urlsafe(24)
+        self._closed=threading.Event()
+        self._slot=threading.BoundedSemaphore(1)
+        self._lock=threading.Lock()
+        self._upstream=None
+        self.last_http_status=None;self.media_bytes=0
+        owner=self
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version="HTTP/1.0"
+            def log_message(self,*a):pass
+            def log_error(self,*a):pass
+            def do_GET(self):owner._handle(self,"GET")
+            def do_HEAD(self):owner._handle(self,"HEAD")
+            def do_POST(self):self.send_error(405)
+        self._server=_Server(("127.0.0.1",0),Handler)
+        self._thread=threading.Thread(target=self._server.serve_forever,daemon=True,kwargs={"poll_interval":0.1})
+        self._thread.start()
+
+    @property
+    def address(self):
+        if self._closed.is_set():raise RelayError("Prehrávacia relácia skončila")
+        return "http://127.0.0.1:%s/%s"%(self._server.server_address[1],self._token)
+
+    def __repr__(self):return "<PrivateMediaRelay active=%s>"%(not self._closed.is_set())
+    def _fail(self,h,code):
+        try:h.send_error(code)
+        except (BrokenPipeError,ConnectionError,OSError):pass
+
+    def _handle(self,h,method):
+        if self._closed.is_set() or not secrets.compare_digest(h.path,"/"+self._token):
+            self._fail(h,404);return
+        requested=h.headers.get("Range")
+        if requested and not re.fullmatch(r"bytes=(?:\d+-\d*|-\d+)",requested):
+            self._fail(h,416);return
+        if not self._slot.acquire(blocking=False):
+            self._fail(h,503);return
+        c=None;sent=False
+        try:
+            p=self._source
+            c=http.client.HTTPSConnection(p.hostname,p.port or 443,timeout=self._timeout,context=self._context)
+            with self._lock:
+                if self._closed.is_set():return
+                self._upstream=c
+            path=p.path+("?" + p.query if p.query else "")
+            headers={"Accept":"video/*, audio/*, application/octet-stream", "User-Agent":"Warder-IPTV", "Connection":"close"}
+            if requested:headers["Range"]=requested
+            c.request(method,path,headers=headers)
+            r=c.getresponse();self.last_http_status=r.status
+            # No redirects or error bodies, and never forward upstream cookies/auth headers.
+            if r.status not in (200,206):
+                self._fail(h,502 if r.status!=416 else 416);return
+            typ=(r.getheader("Content-Type","").split(";",1)[0].strip().lower())
+            if not (typ.startswith(("video/","audio/")) or typ=="application/octet-stream"):
+                self._fail(h,415);return
+            length=r.getheader("Content-Length")
+            if length and not re.fullmatch(r"[0-9]{1,16}",length):
+                self._fail(h,502);return
+            cr=r.getheader("Content-Range")
+            if r.status==206 and (not cr or not re.fullmatch(r"bytes [0-9]+-[0-9]+/(?:[0-9]+|\*)",cr)):
+                self._fail(h,502);return
+            h.send_response(r.status)
+            h.send_header("Content-Type",typ)
+            if length:h.send_header("Content-Length",length)
+            if cr:h.send_header("Content-Range",cr)
+            if r.getheader("Accept-Ranges")=="bytes":h.send_header("Accept-Ranges","bytes")
+            h.send_header("Connection","close")
+            h.end_headers();sent=True
+            if method=="HEAD":return
+            while not self._closed.is_set():
+                chunk=r.read(128*1024)
+                if not chunk:break
+                h.wfile.write(chunk);self.media_bytes+=len(chunk)
+        except (http.client.HTTPException, OSError, ssl.SSLError, ValueError):
+            if not sent:self._fail(h,502)
+        finally:
+            if c is not None:
+                try:c.close()
+                except OSError:pass
+            with self._lock:
+                if self._upstream is c:self._upstream=None
+            self._slot.release()
+
+    def close(self):
+        if self._closed.is_set():return
+        self._closed.set();self._server.shutdown();self._server.server_close()
+        with self._lock:
+            if self._upstream is not None:
+                try:self._upstream.close()
+                except OSError:pass
+        self._thread.join(timeout=2)
+        self._source=None
+        self._token=""
+    def __enter__(self):return self
+    def __exit__(self,*args):self.close()

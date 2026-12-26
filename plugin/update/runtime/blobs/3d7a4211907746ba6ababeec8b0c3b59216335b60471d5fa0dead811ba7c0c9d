@@ -1,0 +1,87 @@
+"""Resolve the anonymous World Poker Tour linear player at playback time."""
+import json
+import re
+from time import time
+from urllib.parse import urlencode
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+from .preview_hls import checked_url, public_addresses
+
+SITE = "https://www.worldpokertour.tv"
+API = "https://api-ott.worldpokertour.tv"
+WPT_ID = "wpt:world-poker-tour"
+_TOKEN = re.compile(r'"cs_auth_token"\s*:\s*"([A-Za-z0-9._~+/-]{1,512}={0,2})"')
+_SOURCE = re.compile(r'''playerSources\.hls\s*=\s*\[\s*\{\s*["']?url["']?\s*:\s*(['"])([^\r\n]+?)\1''')
+_ESCAPE = re.compile(r'\\(?:x([0-9a-fA-F]{2})|u00([0-9a-fA-F]{2}))')
+_LIMIT = 4 * 1024 * 1024
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def wpt_row():
+    return (WPT_ID, "World Poker Tour", None,
+            {"provider": "World Poker Tour", "country": "USA", "language": "English",
+             "language_code": "en", "category": "Šport", "badge": "WPT"})
+
+
+def _get(url, headers, stop):
+    if stop.is_set():
+        raise InterruptedError()
+    req = Request(url, headers={"User-Agent": "Warder-Live-TV", **headers})
+    with build_opener(_NoRedirect()).open(req, timeout=6) as response:
+        body = response.read(_LIMIT + 1)
+    if stop.is_set():
+        raise InterruptedError()
+    if len(body) > _LIMIT:
+        raise ValueError("WPT response too large")
+    return body.decode("utf-8", errors="replace")
+
+
+def _live_id(cfg):
+    obj = cfg["services"]["video"]["linear_player"]["current_object"]
+    for field in ("premium_content", "is_premium", "reg_users_only", "requires_login", "isBlocked"):
+        if str(obj.get(field, False)).lower() not in ("false", "0", "none", ""):
+            raise ValueError("WPT stream unavailable anonymously")
+    vid = str(obj["id"])
+    if not re.fullmatch(r"[0-9]{1,14}", vid):
+        raise ValueError("Invalid WPT live video ID")
+    return vid
+
+
+def resolve_wpt(stop, fetch=None, check_host=None):
+    """Use only the public page's current site token and configured linear ID."""
+    fetch = fetch or _get
+    check_host = check_host or public_addresses
+    match = _TOKEN.search(fetch(SITE + "/app", {}, stop))
+    if not match:
+        raise ValueError("WPT site player unavailable")
+    headers = {"ottera-cs-auth": match.group(1), "ottera-referrer": "worldpokertour.tv",
+               "Origin": SITE, "Referer": SITE + "/"}
+    base = {"version": "14.0", "device_type": "desktop", "platform": "web",
+            "partner": "internal", "language": "en", "connection": "wifi",
+            "timestamp": int(time()), "timezone": "+0000"}
+
+    def call(endpoint, **params):
+        if stop.is_set():
+            raise InterruptedError()
+        return fetch(API + "/" + endpoint + "?" + urlencode({**base, **params}), headers, stop)
+
+    cfg = json.loads(call("getconfiguration"))
+    vid = _live_id(cfg)
+    player = call("embeddedVideoPlayer", div_id="video_player",
+                  content_page_url=SITE + "/app", image_width=1280,
+                  max_bitrate=10000, h265=0, max_res=1080, id=vid)
+    match = _SOURCE.search(player)
+    if not match:
+        raise ValueError("WPT did not return anonymous HLS")
+    uri = _ESCAPE.sub(lambda m: chr(int(m.group(1) or m.group(2), 16)), match.group(2).replace(r"\/", "/"))
+    parsed = checked_url(uri)
+    if not parsed.path.lower().endswith(".m3u8"):
+        raise ValueError("Unexpected WPT media format")
+    check_host(parsed.hostname, port=parsed.port or 443)
+    if stop.is_set():
+        raise InterruptedError()
+    return uri

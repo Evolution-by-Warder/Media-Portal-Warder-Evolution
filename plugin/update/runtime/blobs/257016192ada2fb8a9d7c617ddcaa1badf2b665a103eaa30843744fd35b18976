@@ -1,0 +1,30 @@
+"""Lightweight Warder keyboard header, independent of YouTube installation."""
+from .portal_locale import tr as _portal_tr,date_fields
+from datetime import datetime
+from Components.Label import Label
+
+def tr(s):
+    # Portal UI override affects these labels, not the native typing layout.
+    from .portal_locale import lang,system_language
+    labels={'Cancel':'Zrušiť','Confirm':'Potvrdiť','Language from Enigma2':'Jazyk z Enigma2','Keyboard layout':'Rozloženie klávesnice','Maximum text length exceeded.':'Maximálna dĺžka textu prekročená.','Enter text':'Zadajte text'}
+    key=labels.get(s,s)
+    return _portal_tr(key)
+
+def add_header(screen,portal_layout=False):
+    for key in ('hdr_day','hdr_date','hdr_clock','hdr_seconds','hdr_version_label','hdr_version'):
+        screen[key]=Label('')
+    screen['hdr_version_label'].setText(_portal_tr('Verzia:') if portal_layout else 'WARDER')
+    screen['hdr_version'].setText('TEST' if portal_layout else 'PORTAL')
+    def update():
+        now=datetime.now();weekday,date=date_fields(now);screen['hdr_day'].setText(weekday);screen['hdr_date'].setText(date if portal_layout else now.strftime('%d.%m.%Y'));screen['hdr_clock'].setText(now.strftime('%H:%M'));screen['hdr_seconds'].setText(now.strftime('%S' if portal_layout else ':%S'))
+    update()
+    try:
+        from enigma import eTimer
+        timer=eTimer();screen._keyboard_timer=timer
+        if hasattr(timer,'callback'):timer.callback.append(update)
+        else:screen._keyboard_timer_connection=timer.timeout.connect(update)
+        def start():update();timer.start(1000,False)
+        for hook,cb in (('onShown',start),('onShow',start),('onHide',timer.stop),('onClose',timer.stop)):
+            if hasattr(screen,hook):getattr(screen,hook).append(cb)
+    except (ImportError,AttributeError,RuntimeError,TypeError):pass
+

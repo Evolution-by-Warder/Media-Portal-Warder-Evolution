@@ -1,0 +1,28 @@
+"""Private worker adapter for Live TV. No dependency on another plugin."""
+import json
+from pathlib import Path
+import re
+import subprocess
+
+WORKER = Path(__file__).resolve().with_name("youtube_engine") / "worker.py"
+
+
+def extract_candidates(video_id, quality="720", dash=False):
+    if (not isinstance(video_id,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{11}",video_id)
+            or quality!="720" or dash is not False):
+        raise ValueError("Invalid live YouTube request")
+    try:
+        result=subprocess.run(
+            ["/usr/bin/python3","-I","-B",str(WORKER),video_id,quality,"0","original"],
+            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+            timeout=40,check=True)
+    except subprocess.SubprocessError as error:
+        raise ValueError("No compatible live YouTube source") from error
+    if len(result.stdout)>1024*1024:
+        raise ValueError("Oversized YouTube result")
+    rows=json.loads(result.stdout)
+    if not isinstance(rows,list) or not 1<=len(rows)<=8 or any(
+            not isinstance(row,dict) or set(row)!={"url","service_type"}
+            or row["service_type"]!=4097 or not isinstance(row["url"],str) for row in rows):
+        raise ValueError("Invalid live YouTube result")
+    return rows

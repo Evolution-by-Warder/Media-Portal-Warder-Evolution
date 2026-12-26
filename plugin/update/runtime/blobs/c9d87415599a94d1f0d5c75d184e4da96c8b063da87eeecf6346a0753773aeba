@@ -1,0 +1,32 @@
+"""UI bridge for the existing user-operated recording supervisor.
+No network operations here. A recording starts only for explicitly authorized
+content and the exact confirmed, currently owned compatible audio source.
+"""
+from .supervisor import Supervisor,Request,Snapshot
+
+class RecordingControls:
+    def __init__(self,factory=Supervisor):
+        self.factory=factory;self.supervisor=None;self.station='';self.source_url=''
+    def snapshot(self):return self.supervisor.snapshot() if self.supervisor is not None else Snapshot()
+    @staticmethod
+    def eligible(bg):
+        if bg is None or not bg.confirmed or bg.action is None:return False
+        from ..radio_adapter.background import same
+        from ..model import MediaSource
+        p=bg.action.payload
+        if not isinstance(p,MediaSource):return False
+        if not ((p.public or p.user_supplied) and p.media_type=='audio' and not p.local_recording):return False
+        try:return same(bg.nav.getCurrentlyPlayingServiceReference(),bg.ref)
+        except Exception:return False
+    def start(self,bg,cover_dir,authorized=False):
+        if authorized is not True or self.snapshot().active or not self.eligible(bg):return False
+        if self.supervisor is None:self.supervisor=self.factory()
+        p=bg.action.payload;self.station=bg.action.title;self.source_url=p.url
+        return self.supervisor.start(Request(p.url,self.station,str(cover_dir)))
+    def stop(self):
+        if self.supervisor is not None and self.snapshot().active:return self.supervisor.stop()
+        return False
+    def before_station(self,action):
+        if self.snapshot().active and action.payload.url!=self.source_url:self.stop()
+    @property
+    def thread(self):return getattr(self.supervisor,'_thread',None)

@@ -1,0 +1,6047 @@
+{
+  "schema": 1,
+  "rows": [
+    [
+      "cam:warder:bs:hope-town-harbour",
+      "Hope Town – prístav a maják",
+      "https://htsc-mini-s.tail346808.ts.net/camera/index.m3u8",
+      {
+        "country": "Bahamy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Hope Town Sailing Club"
+      }
+    ],
+    [
+      "cam:warder:bs:bimini-radio-beach",
+      "Bimini – Radio Beach",
+      "https://cam.northbiminibnb.com/hls/bimini/index.m3u8",
+      {
+        "country": "Bahamy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Blue Tulip Cottage"
+      }
+    ],
+    [
+      "cam:warder:bs:squires-estate",
+      "Governor’s Harbour – Squires Estate",
+      null,
+      {
+        "country": "Bahamy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Squires Estate",
+        "camera_page": "https://api.wetmet.net/widgets/stream/frame.php?uid=6da9a5e49706edddf31814e58670654c"
+      }
+    ],
+    [
+      "cam:warder:bs:baha-mar-cable-beach",
+      "Nassau – Baha Mar, Cable Beach",
+      null,
+      {
+        "country": "Bahamy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Baha Mar / HDOnTap",
+        "camera_page": "https://hdontap.com/stream/541510/baha-mar-nassau-bahamas-live-webcam/"
+      }
+    ],
+    [
+      "cam:warder:lu:a3",
+      "Luxembursko – diaľnica A3",
+      "https://live-edge.rtl.lu/cita/cita_a3/playlist.m3u8",
+      {
+        "country": "Luxembursko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "CITA / RTL"
+      }
+    ],
+    [
+      "cam:warder:lu:a4",
+      "Luxembursko – diaľnica A4",
+      "https://live-edge.rtl.lu/cita/cita_a4/playlist.m3u8",
+      {
+        "country": "Luxembursko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "CITA / RTL"
+      }
+    ],
+    [
+      "cam:warder:lu:a6",
+      "Luxembursko – diaľnica A6",
+      "https://live-edge.rtl.lu/cita/cita_a6/playlist.m3u8",
+      {
+        "country": "Luxembursko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "CITA / RTL"
+      }
+    ],
+    [
+      "cam:warder:lu:a7",
+      "Luxembursko – diaľnica A7",
+      "https://live-edge.rtl.lu/cita/cita_a7/playlist.m3u8",
+      {
+        "country": "Luxembursko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "CITA / RTL"
+      }
+    ],
+    [
+      "cam:warder:lu:a13",
+      "Luxembursko – diaľnica A13",
+      "https://live-edge.rtl.lu/cita/cita_a13/playlist.m3u8",
+      {
+        "country": "Luxembursko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "CITA / RTL"
+      }
+    ],
+    [
+      "cam:warder:bg:yazovira",
+      "Pamporovo – Yazovira",
+      "https://webcams.pamporovo.me/memfs/3dda20f8-b99f-4c6f-b923-7cac703f6f89.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Pamporovo"
+      }
+    ],
+    [
+      "cam:warder:bg:snejanka",
+      "Pamporovo – Snejanka",
+      "https://webcams.pamporovo.me/memfs/e3b8e6e7-406a-4b68-ac23-5cd82fc6437b.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Pamporovo"
+      }
+    ],
+    [
+      "cam:warder:bg:studenec",
+      "Pamporovo – Studenec",
+      "https://webcams.pamporovo.me/memfs/54d2de25-1031-438f-9088-ea70df4702a1.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Pamporovo"
+      }
+    ],
+    [
+      "cam:warder:bg:kulata",
+      "Pamporovo – Kulata",
+      "https://webcams.pamporovo.me/memfs/ac658406-7fe0-4942-a9de-45ad100d2699.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Pamporovo"
+      }
+    ],
+    [
+      "cam:warder:bg:dvata",
+      "Pamporovo – Dvata Mosta",
+      "https://webcams.pamporovo.me/memfs/a0464d9d-e2cd-42c2-91ee-4848f4ff9204.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Pamporovo"
+      }
+    ],
+    [
+      "cam:warder:bg:mechi",
+      "Mechi Chal – Chepelare",
+      "https://webcams.pamporovo.me/memfs/f2e1a70c-fc32-4e4c-ac6b-a972882efc8d.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Pamporovo"
+      }
+    ],
+    [
+      "cam:warder:bm:hamilton",
+      "Hamilton – Seon Place",
+      "https://s37.ipcamlive.com/streams/254dur0egg9sfzb6l/stream.m3u8",
+      {
+        "country": "Bermudy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Marine & Aerospace Systems"
+      }
+    ],
+    [
+      "cam:warder:lt:palanga",
+      "Palanga – Basanavičiusova ulica",
+      "https://tiesiogiai.kameros.com/stream/cam5.m3u8",
+      {
+        "country": "Litva",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Lietuvos Kameros"
+      }
+    ],
+    [
+      "cam:warder:cy:limassol",
+      "Limassol – prístav",
+      "https://s25.ipcamlive.com/streams/19xsqwl3c57yu9nq1/stream.m3u8",
+      {
+        "country": "Cyprus",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "F&S Marinas"
+      }
+    ],
+    [
+      "cam:warder:ky:westin-east",
+      "Grand Cayman – Westin, východ",
+      "https://s81.ipcamlive.com/streams/51soioj2g5drqbhn6/stream.m3u8",
+      {
+        "country": "Kajmanie ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:ky:westin-west",
+      "Grand Cayman – Westin, západ",
+      "https://s40.ipcamlive.com/streams/282pkjizbs4cumk1g/stream.m3u8",
+      {
+        "country": "Kajmanie ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:ky:vog",
+      "Grand Cayman – Villas of the Galleon",
+      "https://s116.ipcamlive.com/streams/74nbjclvbkf3oz7mr/stream.m3u8",
+      {
+        "country": "Kajmanie ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:ky:coral-stone",
+      "Grand Cayman – Coral Stone Club",
+      "https://s40.ipcamlive.com/streams/28tzk79jssowdgkpz/stream.m3u8",
+      {
+        "country": "Kajmanie ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:bz:orchid-bay-1",
+      "Orchid Bay – pláž",
+      "https://s62.ipcamlive.com/streams/3e2yg7sjsxkz0ibed/stream.m3u8",
+      {
+        "country": "Belize",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:lt:birstonas",
+      "Birštonas – Kneippova záhrada",
+      "https://tiesiogiai.kameros.com/stream/cam3.m3u8",
+      {
+        "country": "Litva",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "LietuvosKameros"
+      }
+    ],
+    [
+      "cam:warder:fo:torshavn",
+      "Tórshavn – panoráma mesta",
+      "https://s5.ipcamlive.com/streams/05x0bjwad1sw2pgrr/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:gjogv",
+      "Gjógv",
+      "https://s5.ipcamlive.com/streams/05nc6spvi8izeld2k/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:gasadalur",
+      "Gásadalur",
+      "https://s27.ipcamlive.com/streams/1bfpjoua0bgmbiqfr/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:eidi",
+      "Eiði",
+      "https://s46.ipcamlive.com/streams/2ep4tgvrjzseuvqrk/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:klaksvik",
+      "Klaksvík – panoráma mesta",
+      "https://s46.ipcamlive.com/streams/2eb68u4vfblm3pwcn/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:aw:la-cabana-main",
+      "Eagle Beach – La Cabana, hlavný bazén",
+      "https://s90.ipcamlive.com/streams/5ac28evlvz6wjnocr/stream.m3u8",
+      {
+        "country": "Aruba",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "La Cabana"
+      }
+    ],
+    [
+      "cam:warder:aw:la-cabana-adult",
+      "Eagle Beach – La Cabana, bazén pre dospelých",
+      "https://s90.ipcamlive.com/streams/5a4js3gdozyubvx1j/stream.m3u8",
+      {
+        "country": "Aruba",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "La Cabana"
+      }
+    ],
+    [
+      "cam:warder:aw:la-cabana-family",
+      "Eagle Beach – La Cabana, rodinný bazén",
+      "https://s62.ipcamlive.com/streams/3enkr4e9zxjfyuuhe/stream.m3u8",
+      {
+        "country": "Aruba",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "La Cabana"
+      }
+    ],
+    [
+      "cam:warder:ky:beachcomber",
+      "Grand Cayman – Beachcomber",
+      "https://s141.ipcamlive.com/streams/8dkpqtstmnhlwdwg0/stream.m3u8",
+      {
+        "country": "Kajmanie ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:is:oddeyrarbryggja-yfirlit",
+      "Akureyri – výletné mólo Oddeyri",
+      "https://myndavelar.port.is/oddeyrarbryggja-yfirlit/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:torfunef",
+      "Akureyri – mólo Torfunef",
+      "https://myndavelar.port.is/torfunef/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:vesturbakki-austur",
+      "Akureyri – rybársky prístav",
+      "https://myndavelar.port.is/vesturbakki-austur/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:londunarkantur",
+      "Akureyri – rybárske vykladacie mólo",
+      "https://myndavelar.port.is/londunarkantur/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:krossanes",
+      "Akureyri – prístav Krossanes",
+      "https://myndavelar.port.is/krossanes/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:flotbryggja0",
+      "Akureyri – plávajúce mólo",
+      "https://myndavelar.port.is/flotbryggja0/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:svalbardseyri",
+      "Svalbarðseyri – prístav",
+      "https://myndavelar.port.is/svalbardseyri/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:hjalteyri1",
+      "Hjalteyri – prístav",
+      "https://myndavelar.port.is/hjalteyri1/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:grenivik",
+      "Grenivík – prístav",
+      "https://myndavelar.port.is/grenivik/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:hrisey1",
+      "Hrísey – prístav",
+      "https://myndavelar.port.is/hrisey1/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:gi:meteogib",
+      "Gibraltar – výhľad z World Trade Center",
+      "https://camsecure.uk/HLS/meteozz.m3u8",
+      {
+        "country": "Gibraltár",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "MeteoGib"
+      }
+    ],
+    [
+      "cam:warder:je:st-ouens",
+      "Jersey – záliv St Ouen",
+      null,
+      {
+        "country": "Normanské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Visit Jersey / HDOnTap",
+        "camera_page": "https://hdontap.com/stream/216480/st-ouens-bay-jersey-island-live-webcam/"
+      }
+    ],
+    [
+      "cam:warder:je:st-aubins",
+      "Jersey – záliv St Aubin",
+      "https://s27.ipcamlive.com/streams/1bscpgtknmaiq40ud/stream.m3u8",
+      {
+        "country": "Normanské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Visit Jersey"
+      }
+    ],
+    [
+      "cam:warder:au:batemans-bay",
+      "Batemans Bay – ústie rieky Clyde",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/batemansbaycamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:bermagui",
+      "Bermagui – vjazd do prístavu",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/bermaguicamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:camden-haven",
+      "Camden Haven – ústie rieky",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/camdencamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:forster",
+      "Forster – vjazd do ústia jazera Wallis",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/forstercamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:swansea",
+      "Swansea – vjazd do jazera Macquarie",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/swanseacamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:tc:north-shore",
+      "Providenciales – North Shore",
+      null,
+      {
+        "country": "Turks a Caicos",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Beach Enclave / HDOnTap",
+        "camera_page": "https://hdontap.com/stream/274421/turks-and-caicos-north-shore-live-webcam/"
+      }
+    ],
+    [
+      "cam:warder:tc:seven-stars",
+      "Providenciales – pláž pri Seven Stars",
+      null,
+      {
+        "country": "Turks a Caicos",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Seven Stars Resort / HDOnTap",
+        "camera_page": "https://hdontap.com/stream/158132/turks-and-caicos-seven-stars-resort-live-webcam/"
+      }
+    ],
+    [
+      "cam:warder:mt:mgarr-terminal",
+      "Gozo – trajektový terminál Mġarr",
+      "https://s170.ipcamlive.com/streams/aakd2zdp3bjoolc4t/stream.m3u8",
+      {
+        "country": "Malta",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Gozo Channel"
+      }
+    ],
+    [
+      "cam:warder:mt:mgarr-shore-low",
+      "Gozo – Mġarr, dolná časť Shore Street",
+      "https://s64.ipcamlive.com/streams/40wgvruoqm7syndza/stream.m3u8",
+      {
+        "country": "Malta",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Gozo Channel"
+      }
+    ],
+    [
+      "cam:warder:mt:cirkewwa-terminal",
+      "Ċirkewwa – trajektový terminál",
+      "https://s169.ipcamlive.com/streams/a9ejht05yj68gcvfi/stream.m3u8",
+      {
+        "country": "Malta",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Gozo Channel"
+      }
+    ],
+    [
+      "cam:warder:mt:cirkewwa-side",
+      "Ċirkewwa – bočný pohľad na terminál",
+      "https://s167.ipcamlive.com/streams/a7logpykkcar96uyn/stream.m3u8",
+      {
+        "country": "Malta",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Gozo Channel"
+      }
+    ],
+    [
+      "cam:warder:mt:dwejra-bay",
+      "Gozo – panoráma z veže Dwejra",
+      "https://s24.ipcamlive.com/streams/18smvy50tpyhetzei/stream.m3u8",
+      {
+        "country": "Malta",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Visit Gozo"
+      }
+    ],
+    [
+      "cam:warder:mt:victoria-cittadella",
+      "Gozo – Victoria, otočná mestská kamera",
+      "https://s68.ipcamlive.com/streams/44nom1cff3lqj4uex/stream.m3u8",
+      {
+        "country": "Malta",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Visit Gozo"
+      }
+    ],
+    [
+      "cam:warder:bm:paget-marina",
+      "Paget – prístav Royal Hamilton",
+      "https://s62.ipcamlive.com/streams/3expvip3chldjwzd5/stream.m3u8",
+      {
+        "country": "Bermudy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "RHADC"
+      }
+    ],
+    [
+      "cam:warder:kg:ala-archa",
+      "Národný park Ala-Archa",
+      "https://webcam.elcat.kg/AlaArchaPark/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:balykchy",
+      "Balykchy – mesto pri jazere Issyk-Kul",
+      "https://webcam.elcat.kg/Balykchi/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:cholpon-ata",
+      "Čolpon-Ata – centrum",
+      "https://webcam.elcat.kg/Cholpon-Ata_Center_07_03_2022/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:jalal-abad-administration",
+      "Manas (Džalal-Abad) – sídlo správy",
+      "https://webcam.elcat.kg/Jalalbad_Administration/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:karven-issyk-kul",
+      "Issyk-Kul – rekreačné stredisko KarVen",
+      "https://webcam.elcat.kg/KarVen_4_Seasons/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Jazerá",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:karakol-ski",
+      "Karakol – lyžiarska zjazdovka",
+      "https://webcam.elcat.kg/Karakol_LyzhBaza_cam1/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:too-ashuu-south",
+      "Too-Ašuu – južný portál tunela",
+      "https://webcam.elcat.kg/Too-Ashu_Tunnel_South_25_11_2019/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:uzgen",
+      "Uzgen – mestský záber",
+      "https://webcam.elcat.kg/Uzgen/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:suluktu",
+      "Suluktu – mestský záber",
+      "https://webcam.elcat.kg/sulukta/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "KG Camera / ElCat"
+      }
+    ],
+    [
+      "cam:warder:bz:orchid-bay-pier",
+      "Orchid Bay – južný pohľad na pobrežie",
+      "https://s62.ipcamlive.com/streams/3erlbctohdn21s04m/stream.m3u8",
+      {
+        "country": "Belize",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Orchid Bay Resort"
+      }
+    ],
+    [
+      "cam:warder:lc:calabash",
+      "Calabash Cove – výhľad na Karibské more",
+      null,
+      {
+        "country": "Svätá Lucia",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Calabash Cove Resort / WetMet",
+        "camera_page": "https://api.wetmet.net/widgets/stream/frame.php?uid=9027cd185b1d755656e5aaed597da49c"
+      }
+    ],
+    [
+      "cam:warder:cr:arenas",
+      "Manuel Antonio – pobrežie pri Arenas del Mar",
+      "https://s133.ipcamlive.com/streams/85jaqljaxros21k0p/stream.m3u8",
+      {
+        "country": "Kostarika",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Arenas del Mar"
+      }
+    ],
+    [
+      "cam:warder:cr:potrero",
+      "Playa Potrero – záliv",
+      "https://s178.ipcamlive.com/streams/b2koc9fhdnyva0aw3/stream.m3u8",
+      {
+        "country": "Kostarika",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Special Places of Costa Rica"
+      }
+    ],
+    [
+      "cam:warder:cr:flamingo",
+      "Playa Flamingo – pobrežie",
+      "https://s178.ipcamlive.com/streams/b2oqefldzpvjmy87s/stream.m3u8",
+      {
+        "country": "Kostarika",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Special Places of Costa Rica"
+      }
+    ],
+    [
+      "cam:warder:cr:jaco",
+      "Jacó – pláž pri Club del Mar",
+      "https://s62.ipcamlive.com/streams/3e4clkr5krua6edvb/stream.m3u8",
+      {
+        "country": "Kostarika",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Club del Mar"
+      }
+    ],
+    [
+      "cam:warder:cr:tortuga-1",
+      "Jacó – surfová pláž pri Tortuga Surf Camp",
+      "https://s40.ipcamlive.com/streams/28v74swkbq2cxffdr/stream.m3u8",
+      {
+        "country": "Kostarika",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Tortuga Surf Camp"
+      }
+    ],
+    [
+      "cam:warder:cr:tortuga-2",
+      "Herradura – záliv",
+      "https://s81.ipcamlive.com/streams/51esocy50g7184ulg/stream.m3u8",
+      {
+        "country": "Kostarika",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Tortuga Surf Camp"
+      }
+    ],
+    [
+      "cam:warder:ge:gudauri",
+      "Gudauri – Hotel Carpe Diem",
+      "https://s46.ipcamlive.com/streams/2elqpueunzc7v529h/stream.m3u8",
+      {
+        "country": "Gruzínsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Hotel Carpe Diem"
+      }
+    ],
+    [
+      "cam:warder:do:villa",
+      "Cabarete – pláž pri Villa Taina",
+      "https://s140.ipcamlive.com/streams/8cfipbzhx9mxejcoh/stream.m3u8",
+      {
+        "country": "Dominikánska republika",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Villa Taina"
+      }
+    ],
+    [
+      "cam:warder:dk:karrebaeksminde",
+      "Karrebæksminde – prístav pri moste Græshoppen",
+      "https://s100.ipcamlive.com/streams/64zgvncm6wetcfpiu/stream.m3u8",
+      {
+        "country": "Dánsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Karrebæksminde Info"
+      }
+    ],
+    [
+      "cam:warder:dk:hou-1",
+      "Hou – prístav, pohľad 1",
+      "https://s175.ipcamlive.com/streams/afx18gbdjheh46yfs/stream.m3u8",
+      {
+        "country": "Dánsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Hou Havn"
+      }
+    ],
+    [
+      "cam:warder:dk:hou-2",
+      "Hou – prístav, pohľad 2",
+      "https://s175.ipcamlive.com/streams/af5dsbu9jim4fcrnq/stream.m3u8",
+      {
+        "country": "Dánsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Hou Havn"
+      }
+    ],
+    [
+      "cam:warder:dk:karrebaek-fjord",
+      "Karrebæksminde – pohľad na fjord",
+      "https://s1.ipcamlive.com/streams/01bqshaye3uin8ld7/stream.m3u8",
+      {
+        "country": "Dánsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Karrebæksminde Info"
+      }
+    ],
+    [
+      "cam:warder:dk:udbyhoj-approach",
+      "Udbyhøj – vjazd do prístavu",
+      "https://s154.ipcamlive.com/streams/9aisrz3q7yq6metym/stream.m3u8",
+      {
+        "country": "Dánsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Udbyhøj Lystbådehavn"
+      }
+    ],
+    [
+      "cam:warder:dk:udbyhoj-basin",
+      "Udbyhøj – jachtársky prístav",
+      "https://s148.ipcamlive.com/streams/94zg38aqoyxcvvw56/stream.m3u8",
+      {
+        "country": "Dánsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Udbyhøj Lystbådehavn"
+      }
+    ],
+    [
+      "cam:warder:pf:faaa-airport",
+      "Tahiti – letisko Faa’a, pohľad 1",
+      "https://s81.ipcamlive.com/streams/51k9ugtt48nk5cfl2/stream.m3u8",
+      {
+        "country": "Francúzska Polynézia",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Letiská",
+        "provider": "Tahiti Airport Motel"
+      }
+    ],
+    [
+      "cam:warder:pf:faaa-airport-2",
+      "Tahiti – letisko Faa’a, pohľad 2",
+      "https://s60.ipcamlive.com/streams/3c6shzud1qktcudoo/stream.m3u8",
+      {
+        "country": "Francúzska Polynézia",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Letiská",
+        "provider": "Tahiti Airport Motel"
+      }
+    ],
+    [
+      "cam:warder:lt:kaunas-panorama",
+      "Kaunas – panoráma mesta",
+      "https://st-a.lcdn.eu/eproma/o12.stream/Fplaylist.m3u8",
+      {
+        "country": "Litva",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Lietuvos Kameros"
+      }
+    ],
+    [
+      "cam:warder:lt:vilnius-radisson",
+      "Vilnius – panoráma mesta z hotela Radisson",
+      "https://tiesiogiai.kameros.com/stream/cam2.m3u8",
+      {
+        "country": "Litva",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Lietuvos Kameros"
+      }
+    ],
+    [
+      "cam:warder:vg:saba-rock-underwater",
+      "Saba Rock – podvodná kamera pri móle",
+      "https://s116.ipcamlive.com/streams/74txz6hm1cl0wqwf2/stream.m3u8",
+      {
+        "country": "Britské Panenské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Saba Rock"
+      }
+    ],
+    [
+      "cam:warder:vg:saba-rock-north-sound",
+      "Saba Rock – kotvisko v zálive North Sound",
+      "https://s62.ipcamlive.com/streams/3egqrxt3pmkyjagmb/stream.m3u8",
+      {
+        "country": "Britské Panenské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saba Rock"
+      }
+    ],
+    [
+      "cam:warder:je:st-helier-waterfront-east",
+      "St Helier – nábrežie, východný pohľad",
+      "https://s46.ipcamlive.com/streams/2exa4ya56dxg2vqrf/stream.m3u8",
+      {
+        "country": "Normanské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Islands Insurance"
+      }
+    ],
+    [
+      "cam:warder:je:st-helier-waterfront-west",
+      "St Helier – nábrežie, západný pohľad",
+      "https://s27.ipcamlive.com/streams/1bsdjhsz0owqw3upi/stream.m3u8",
+      {
+        "country": "Normanské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Islands Insurance"
+      }
+    ],
+    [
+      "cam:warder:ge:kazbegi",
+      "Kazbegi – panoráma Kaukazu",
+      "https://live.viakazbegi.com/live/kazbegi/index.m3u8",
+      {
+        "country": "Gruzínsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Via Kazbegi"
+      }
+    ],
+    [
+      "cam:warder:im:douglas-bay",
+      "Douglas – panoráma zálivu",
+      "https://s21.ipcamlive.com/streams/15dcrt5jsdl7wiitc/stream.m3u8",
+      {
+        "country": "Ostrov Man",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Manx Radio"
+      }
+    ],
+    [
+      "cam:warder:im:sound-cafe",
+      "The Sound – pobrežie pri kaviarni",
+      "https://s172.ipcamlive.com/streams/acezklv6dfyaqno9v/stream.m3u8",
+      {
+        "country": "Ostrov Man",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Manx Radio"
+      }
+    ],
+    [
+      "cam:warder:im:tt-grandstand",
+      "Douglas – tribúna pretekov Isle of Man TT",
+      "https://s123.ipcamlive.com/streams/7bntwpt8hzjuevqoj/stream.m3u8",
+      {
+        "country": "Ostrov Man",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Manx Radio"
+      }
+    ],
+    [
+      "cam:warder:im:scarlett-point",
+      "Scarlett Point – pobrežie pri Castletowne",
+      "https://camsecure.uk/HLS/scarlettsequence.m3u8",
+      {
+        "country": "Ostrov Man",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Scarlett Point Tower"
+      }
+    ],
+    [
+      "cam:warder:im:wild-starling",
+      "Manx Wildlife Trust – búdka pre škorce",
+      "https://strooan2.com/hls/mwtstream02/index.m3u8",
+      {
+        "country": "Ostrov Man",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Zvieratá",
+        "provider": "Manx Wildlife Trust"
+      }
+    ],
+    [
+      "cam:warder:im:wild-tit",
+      "Manx Wildlife Trust – búdka pre sýkorky",
+      "https://strooan2.com/hls/mwtstream03/index.m3u8",
+      {
+        "country": "Ostrov Man",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Zvieratá",
+        "provider": "Manx Wildlife Trust"
+      }
+    ],
+    [
+      "cam:warder:im:wild-swallow",
+      "Manx Wildlife Trust – hniezdo lastovičiek",
+      "https://strooan2.com/hls/mwtstream04/index.m3u8",
+      {
+        "country": "Ostrov Man",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Zvieratá",
+        "provider": "Manx Wildlife Trust"
+      }
+    ],
+    [
+      "cam:warder:im:wild-feeding",
+      "Manx Wildlife Trust – kŕmidlo pre vtáky",
+      "https://strooan2.com/hls/mwtstream01/index.m3u8",
+      {
+        "country": "Ostrov Man",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Zvieratá",
+        "provider": "Manx Wildlife Trust"
+      }
+    ],
+    [
+      "cam:warder:cv:sal-santa-maria-palm-beach",
+      "Sal – pláž Santa Maria pri LobSTAR",
+      "https://s75.ipcamlive.com/streams/4bhqhc5amfv3gjici/stream.m3u8",
+      {
+        "country": "Kapverdy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "PalmBeach / LobSTAR"
+      }
+    ],
+    [
+      "cam:warder:cv:sal-pobrezie",
+      "Sal – pohľad na pobrežie",
+      "https://s5.ipcamlive.com/streams/05kzlerxcjrbsphmx/stream.m3u8",
+      {
+        "country": "Kapverdy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Webcam Cabo Verde"
+      }
+    ],
+    [
+      "cam:warder:tt:maracas-beach",
+      "Maracas Bay – pláž na severe Trinidadu",
+      "https://video1.earthcam.com/myearthcam/1ff45fdb234d79b96ce78e363fcfed3f.flv/playlist.m3u8",
+      {
+        "country": "Trinidad a Tobago",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Uncle Sam / MyEarthCam"
+      }
+    ],
+    [
+      "cam:warder:tt:mt-irvine-beach",
+      "Tobago – Mount Irvine, pláž a kotvisko",
+      null,
+      {
+        "country": "Trinidad a Tobago",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "TrafficTT",
+        "media_sources": [
+          [
+            "hls",
+            "https://cams1.csn-tt.com:31333/live/mtirvine-boats.stream/playlist.m3u8"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:tt:mt-irvine-surf",
+      "Tobago – Mount Irvine, surferská pláž",
+      null,
+      {
+        "country": "Trinidad a Tobago",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "TrafficTT",
+        "media_sources": [
+          [
+            "hls",
+            "https://cams1.csn-tt.com:31333/live/mtirvine-surf.stream/playlist.m3u8"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:tt:castara",
+      "Tobago – záliv Castara",
+      null,
+      {
+        "country": "Trinidad a Tobago",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "TrafficTT",
+        "media_sources": [
+          [
+            "hls",
+            "https://cams1.csn-tt.com:31333/live/tab_castara.stream/playlist.m3u8"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:tt:parlatuvier",
+      "Tobago – rybársky záliv Parlatuvier",
+      null,
+      {
+        "country": "Trinidad a Tobago",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "TrafficTT",
+        "media_sources": [
+          [
+            "hls",
+            "https://cams1.csn-tt.com:31333/live/tab_parlatuvier.stream/playlist.m3u8"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:tt:roxborough",
+      "Tobago – rieka pri Roxborough",
+      null,
+      {
+        "country": "Trinidad a Tobago",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Rieky",
+        "provider": "TrafficTT",
+        "media_sources": [
+          [
+            "hls",
+            "https://cams1.csn-tt.com:31333/live/tab_rox.stream/playlist.m3u8"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:mu:caudan-north",
+      "Port Louis – Caudan, severný pohľad",
+      "https://stream.myt.mu/rh/prod/CAUDAN_NORTH.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:caudan-south",
+      "Port Louis – Caudan, južný pohľad",
+      "https://stream.myt.mu/prod/CAUDAN_SOUTH.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:place-darmes",
+      "Port Louis – námestie Place d’Armes",
+      "https://stream.myt.mu/prod/PLACE_DARMES.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:ee:heltermaa-pristup",
+      "Heltermaa – príjazd k trajektu",
+      "https://s122.ipcamlive.com/streams/7aunlaztvjprebrh1/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:cy:prastio",
+      "Prastio (Aydınköy) – panoráma obce",
+      "https://s91.ipcamlive.com/streams/5bxqs61wykt3urxrm/stream.m3u8",
+      {
+        "country": "Cyprus",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:ee:heltermaa-0",
+      "Heltermaa – prístav, pohľad 1",
+      "https://s75.ipcamlive.com/streams/4bjwtnstcuxlrbsaa/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:ee:kuivastu-0",
+      "Kuivastu – prístav, pohľad 1",
+      "https://s27.ipcamlive.com/streams/1bvotgjal4owm6il7/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:ee:kuivastu-1",
+      "Kuivastu – prístav, pohľad 2",
+      "https://s173.ipcamlive.com/streams/ad9y7jeumq1abvriz/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:ee:rohukula-0",
+      "Rohuküla – prístav, pohľad 1",
+      "https://s5.ipcamlive.com/streams/05vrhm3mndupskcdl/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:ee:rohukula-1",
+      "Rohuküla – prístav, pohľad 2",
+      "https://s75.ipcamlive.com/streams/4bzj2khgqpqv8mizp/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:ee:ruhnu-0",
+      "Ruhnu – prístav Ringsu – živý pohľad",
+      "https://s75.ipcamlive.com/streams/4bvon1iz2a4qgkwpm/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:ee:sviby-0",
+      "Sviby – prístav",
+      "https://s75.ipcamlive.com/streams/4b6ksriwubt3h4pl0/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:ee:virtsu-0",
+      "Virtsu – prístav, pohľad 1",
+      "https://s27.ipcamlive.com/streams/1bkqxkcelz6ywsp4n/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:ee:virtsu-1",
+      "Virtsu – prístav, pohľad 2",
+      "https://s173.ipcamlive.com/streams/ad0masorp5xif7chq/stream.m3u8",
+      {
+        "country": "Estónsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Saarte Liinid"
+      }
+    ],
+    [
+      "cam:warder:mu:la-chaussee",
+      "Port Louis – ulica La Chaussée",
+      "https://stream.myt.mu/prod/LA_CHAUSSEE_STREET.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:cy:tsada",
+      "Tsada – panoráma pri Pafose",
+      "https://s29.ipcamlive.com/streams/1dmz9iihsvzcfbx0q/stream.m3u8",
+      {
+        "country": "Cyprus",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Kitas Weather"
+      }
+    ],
+    [
+      "cam:warder:cy:fasoula",
+      "Fasoula – panoráma obce",
+      "https://s44.ipcamlive.com/streams/2cnavgt3kjlvmp9rp/stream.m3u8",
+      {
+        "country": "Cyprus",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Kitas Weather"
+      }
+    ],
+    [
+      "cam:warder:cy:perapedi",
+      "Pera Pedi – horská obec",
+      "https://s168.ipcamlive.com/streams/a8jxengz5ycuiemxp/stream.m3u8",
+      {
+        "country": "Cyprus",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Kitas Weather"
+      }
+    ],
+    [
+      "cam:warder:cy:pissouri",
+      "Pissouri – panoráma",
+      "https://s177.ipcamlive.com/streams/b1pzhhsfdn5u9paic/stream.m3u8",
+      {
+        "country": "Cyprus",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Kitas Weather"
+      }
+    ],
+    [
+      "cam:warder:cy:jubileetroodos",
+      "Troodos – výhľad z Jubilee Hotel",
+      "https://s154.ipcamlive.com/streams/9atqhy3ltpk7rpfxj/stream.m3u8",
+      {
+        "country": "Cyprus",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Kitas Weather"
+      }
+    ],
+    [
+      "cam:warder:es:orzola",
+      "Lanzarote – prístav Órzola",
+      "https://s169.ipcamlive.com/streams/a9nauoz2pzijqc31o/stream.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:es:garita",
+      "Lanzarote – Playa de la Garita",
+      "https://s169.ipcamlive.com/streams/a9ftyusq4367zp2ta/stream.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:es:haria",
+      "Lanzarote – vyhliadka Mirador de Haría",
+      "https://s166.ipcamlive.com/streams/a6cgh9t35iijy2dol/stream.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:es:agaete",
+      "Gran Canaria – prístav Puerto de las Nieves",
+      null,
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams",
+        "media_sources": [
+          [
+            "hls",
+            "https://camserver.agaete.net:8443/agaetepuerto/agaetepuerto/index.m3u8"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:es:amadores",
+      "Gran Canaria – pláž Amadores",
+      "https://camserver2.in2thebeach.es/streams/playa_de_amadores/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:hombre",
+      "Gran Canaria – Playa del Hombre",
+      "https://camserver2.in2thebeach.es/streams/playadelhombre1/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:dunas",
+      "Gran Canaria – duny Maspalomas a Playa del Inglés",
+      "https://camserver2.in2thebeach.es/streams/dunas-de-maspalomas-y-playa-del-ingles/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:telde-garita",
+      "Gran Canaria – Playa de la Garita pri Telde",
+      "https://camserver1.in2thebeach.es/streams/playa_de_la_garita_telde/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:sk:zk-192-malino-brdo-vleky",
+      "Malinô Brdo – vleky",
+      "https://stream.profi-net.sk/mb/MALINO6.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Živé kamery / Profi-net"
+      }
+    ],
+    [
+      "cam:warder:sk:zk-306-malino-brdo-vlek",
+      "Malinô Brdo – vlek",
+      "https://stream2.profi-net.sk/mb/MALINO7.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Živé kamery / Profi-net"
+      }
+    ],
+    [
+      "cam:warder:sk:zk-363-malino-brdo",
+      "Malinô Brdo – zjazdovka, pohľad 1",
+      "https://stream2.profi-net.sk/mb/MALINO_STLP1.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Živé kamery / Profi-net"
+      }
+    ],
+    [
+      "cam:warder:sk:zk-364-malino-brdo",
+      "Malinô Brdo – zjazdovka, pohľad 2",
+      "https://stream2.profi-net.sk/mb/MALINO_STLP2.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Živé kamery / Profi-net"
+      }
+    ],
+    [
+      "cam:warder:es:in2-balcon-de-zamora",
+      "Gran Canaria – vyhliadka Balcón de Zamora, Valleseco",
+      "https://camserver2.in2thebeach.es/streams/Balcon_de_Zamora-Valleseco/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:in2-playa-de-arena-de-san-felipe-vagabundo",
+      "Gran Canaria – pláž San Felipe, El Vagabundo",
+      "https://camserver2.in2thebeach.es/streams/playa_de_arena-playa_vagabundo/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:in2-playa-de-el-puertillo",
+      "Gran Canaria – El Puertillo a prírodné bazény Los Charcones",
+      "https://camserver2.in2thebeach.es/streams/loscharcones1/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:in2-playa-de-las-canteras-la-barra",
+      "Gran Canaria – pláž Las Canteras, La Barra",
+      "https://camserver2.in2thebeach.es/streams/playa-las-canteras_las-palmas/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:in2-playa-del-ingles-izquierda",
+      "Gran Canaria – Playa del Inglés, surfový pohľad",
+      "https://in2thebeach.es/streams/mozart1/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:in2-el-pajar-santa-agueda-arguineguin",
+      "Gran Canaria – El Pajar, záliv Santa Águeda",
+      "https://camserver1.in2thebeach.es/streams/el-pajar-santa-agueda/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:in2-playa-de-las-americas",
+      "Tenerife – Playa de las Américas",
+      "https://camserver2.in2thebeach.es/streams/playa_de_las_americas_tenerife/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:bm:pembroke-seaair",
+      "Pembroke – pobrežie",
+      "https://video1.earthcam.com/myearthcam/1d03c6cbec82bc481a087fb3d71f3799.flv/playlist.m3u8",
+      {
+        "country": "Bermudy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "MyEarthCam"
+      }
+    ],
+    [
+      "cam:warder:fj:lomani-island",
+      "Malolo Lailai – rezort Lomani Island",
+      "https://s72.ipcamlive.com/streams/48yvjwsaitohh81ce/stream.m3u8",
+      {
+        "country": "Fidži",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Lomani Island Resort"
+      }
+    ],
+    [
+      "cam:warder:fo:bour",
+      "Bøur",
+      "https://s5.ipcamlive.com/streams/05vlt8f0uomd25dmz/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:fuglafjordur",
+      "Fuglafjørður – prístav",
+      "https://s27.ipcamlive.com/streams/1bjz8wpitlcms5lqz/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:klaksvik-nordhavn",
+      "Klaksvík – severný prístav",
+      "https://s5.ipcamlive.com/streams/05d8c1xodw6qy4emu/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Klaksvík"
+      }
+    ],
+    [
+      "cam:warder:fo:kvivik",
+      "Kvívík",
+      "https://s5.ipcamlive.com/streams/05blmu95mjv4yarkf/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:leirvik",
+      "Leirvík",
+      "https://s27.ipcamlive.com/streams/1b2m5gjvf4vtdxdnq/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:mykines",
+      "Mykines",
+      "https://s27.ipcamlive.com/streams/1bqbgys2pt847dmcj/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:rituvik",
+      "Rituvík",
+      "https://s5.ipcamlive.com/streams/0585shtnqzo4hkgcu/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:skalavik",
+      "Skálavík",
+      "https://s2.ipcamlive.com/streams/02ok2edfer3z5bauu/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:sorvagur",
+      "Sørvágur",
+      "https://s44.ipcamlive.com/streams/2cpstrl9vqluiwydh/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:strendur",
+      "Strendur",
+      "https://s46.ipcamlive.com/streams/2e2ex9r3phaqj6fxn/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:sydrugota",
+      "Syðrugøta",
+      "https://s5.ipcamlive.com/streams/053e9azcavpitr4lo/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:tjornuvik",
+      "Tjørnuvík",
+      "https://s27.ipcamlive.com/streams/1bx0s32kvyoemfldn/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:toftir",
+      "Toftir",
+      "https://s5.ipcamlive.com/streams/05dmynrpbuiek1274/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:torshavn-sunnan",
+      "Tórshavn – prístav z juhu",
+      "https://s27.ipcamlive.com/streams/1bpdu9twrg4xp3ihk/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:vagur",
+      "Vágur – záliv",
+      "https://s46.ipcamlive.com/streams/2enzcileljg0kjipy/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:vatnsoyrar",
+      "Vatnsoyrar",
+      "https://s27.ipcamlive.com/streams/1bndsirjdyvhxegkf/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:vestmanna",
+      "Vestmanna – prístav",
+      "https://s27.ipcamlive.com/streams/1bhs6attryyz2v0kb/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:cv:ponta-preta",
+      "Sal – pláž Ponta Preta",
+      "https://s5.ipcamlive.com/streams/05wg1aju6p5kciene/stream.m3u8",
+      {
+        "country": "Kapverdy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Radio TV Sal One"
+      }
+    ],
+    [
+      "cam:warder:mq:anses-darlet-bourg",
+      "Les Anses d’Arlet – pláž a mólo",
+      "https://visionenvironnement.quanteec.com/contents/encodings/live/f3ae62bc-1ce5-47c7-746c-7561-6665-64-a852-a72748358790d/master.m3u8",
+      {
+        "country": "Martinik",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Vision-Environnement"
+      }
+    ],
+    [
+      "cam:warder:me:savin-kuk",
+      "Žabljak – Savin Kuk",
+      "https://s168.ipcamlive.com/streams/a8wr8uclzbfdby9oa/stream.m3u8",
+      {
+        "country": "Čierna Hora",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "TC Durmitor"
+      }
+    ],
+    [
+      "cam:warder:hn:roatan-cocoview-front",
+      "Roatán – pobrežie pri CoCo View",
+      null,
+      {
+        "country": "Honduras",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "CoCo View Resort",
+        "media_sources": [
+          [
+            "hls",
+            "https://live7.brownrice.com:444/cocoview1/cocoview1.stream/main_playlist.m3u8"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:hn:roatan-cocoview-dock",
+      "Roatán – potápačské mólo CoCo View",
+      null,
+      {
+        "country": "Honduras",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "CoCo View Resort",
+        "media_sources": [
+          [
+            "hls",
+            "https://live7.brownrice.com:444/cocoview2/cocoview2.stream/main_playlist.m3u8"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:hn:roatan-caribe-tesoro",
+      "Roatán – West Bay, pobrežie pri Caribe Tesoro",
+      "https://s40.ipcamlive.com/streams/28jwddzxy6bncqg4o/stream.m3u8",
+      {
+        "country": "Honduras",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Caribe Tesoro"
+      }
+    ],
+    [
+      "cam:warder:hn:roatan-divers-west-end",
+      "Roatán – West End, mólo Roatan Divers",
+      "https://s81.ipcamlive.com/streams/51hd2t9nswqcljcyt/stream.m3u8",
+      {
+        "country": "Honduras",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Roatan Divers"
+      }
+    ],
+    [
+      "cam:warder:hn:roatan-las-rocas",
+      "Roatán – mólo Las Rocas, West Bay",
+      "https://s81.ipcamlive.com/streams/51kvimsonldmj0gcp/stream.m3u8",
+      {
+        "country": "Honduras",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Las Rocas Resort"
+      }
+    ],
+    [
+      "cam:warder:eg:el-gouna-kbc",
+      "El Gouna – pláž pri Kiteboarding Club",
+      "https://stream.kiteboarding-club.com/live/webcam.m3u8",
+      {
+        "country": "Egypt",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Kiteboarding Club"
+      }
+    ],
+    [
+      "cam:warder:ma:banana-beach",
+      "Tamraght – Banana Beach",
+      "https://camserver2.in2thebeach.es/streams/banana_beach_morocco/index.m3u8",
+      {
+        "country": "Maroko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Zen Surf / in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:ma:essaouira-ocean-vagabond",
+      "Essaouira – pobrežie pri Ocean Vagabond",
+      "https://visionenvironnement.quanteec.com/contents/encodings/live/1a755550-89aa-4e3c-746c-7561-6665-64-a3f8-e7e610cd32efd/master.m3u8",
+      {
+        "country": "Maroko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Ocean Vagabond / Vision-Environnement"
+      }
+    ],
+    [
+      "cam:warder:ba:blidinje-hajducke-vrleti",
+      "Blidinje – Hajdučke Vrleti",
+      "https://s21.ipcamlive.com/streams/153tacdbtyhqlanvn/stream.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Blidinje.NET"
+      }
+    ],
+    [
+      "cam:warder:ba:kupres-kraljica-kupreska-kuca",
+      "Kupres – Ski Kraljica, Kupreška kuća",
+      "https://s175.ipcamlive.com/streams/afcg9bdkc7xn3sjo4/stream.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Ski Kraljica / Visit Kupres"
+      }
+    ],
+    [
+      "cam:warder:ba:kupres-kraljica-stozer",
+      "Kupres – Ski Kraljica, Stožer",
+      "https://s149.ipcamlive.com/streams/95h9pmsd2vqjecnll/stream.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Ski Kraljica / Visit Kupres"
+      }
+    ],
+    [
+      "cam:warder:ba:busovacka-planina",
+      "Busovačka planina – zjazdovka",
+      "https://vlasic.off.ba/show/mici.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "SKI Centri SBK/KSB"
+      }
+    ],
+    [
+      "cam:warder:ba:pridolci",
+      "Pridolci – horské stredisko",
+      "https://vlasic.off.ba/show/pridolci.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "SKI Centri SBK/KSB"
+      }
+    ],
+    [
+      "cam:warder:ba:rostovo-staza",
+      "Rostovo – svah",
+      "https://vlasic.off.ba/show/rostovo.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "SKI Centri SBK/KSB"
+      }
+    ],
+    [
+      "cam:warder:ba:rostovo-panorama",
+      "Rostovo – panoráma údolia",
+      "https://vlasic.off.ba/show/rostovop.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "SKI Centri SBK/KSB"
+      }
+    ],
+    [
+      "cam:warder:ba:brusnica",
+      "Brusnica – horské stredisko",
+      "https://vlasic.off.ba/show/brusnica.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "SKI Centri SBK/KSB"
+      }
+    ],
+    [
+      "cam:warder:ba:vlasic-hotel-sunce",
+      "Vlašić – panoráma z Hotela Sunce",
+      "https://vlasic.off.ba/show/sunce.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "SKI Centri SBK/KSB"
+      }
+    ],
+    [
+      "cam:warder:ba:blidinje-risovac",
+      "Blidinje – lyžiarske stredisko Risovac",
+      "https://s104.ipcamlive.com/streams/68bemiiyjyodhlcnu/stream.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Blidinje.NET"
+      }
+    ],
+    [
+      "cam:warder:ba:blidinje-cvrsnica-plocno",
+      "Čvrsnica – vrchol Pločno",
+      "https://s91.ipcamlive.com/streams/5bo3xlq1gtbjg5ipr/stream.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Blidinje.NET"
+      }
+    ],
+    [
+      "cam:warder:am:myler-angeline2-upper",
+      "Myler – horná stanica Angeline 2 (2 850 m)",
+      "https://livecam.myler.am/memfs/df3063f4-e117-4951-8d9c-9f8426af3b01.m3u8",
+      {
+        "country": "Arménsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Myler Mountain Resort"
+      }
+    ],
+    [
+      "cam:warder:am:myler-angeline-middle",
+      "Myler – medzistanica Angeline (2 100 m)",
+      "https://livecam.myler.am/memfs/d04d453d-adee-4db5-9043-2fbb81438648.m3u8",
+      {
+        "country": "Arménsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Myler Mountain Resort"
+      }
+    ],
+    [
+      "cam:warder:am:myler-velvet-slopes",
+      "Myler – zjazdovky z Velvetu (2 100 m)",
+      "https://livecam.myler.am/memfs/92779c57-cd18-4414-b6ab-bb8e654849bd.m3u8",
+      {
+        "country": "Arménsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Myler Mountain Resort"
+      }
+    ],
+    [
+      "cam:warder:am:myler-nares-express-bottom",
+      "Myler – dolná stanica Nare’s Express (2 000 m)",
+      "https://livecam.myler.am/memfs/e6da4394-e92a-4270-bce7-b7829e661e32.m3u8",
+      {
+        "country": "Arménsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Myler Mountain Resort"
+      }
+    ],
+    [
+      "cam:warder:is:seydisfjordur-harbour",
+      "Seyðisfjörður – prístav",
+      "https://s74.ipcamlive.com/streams/4axbsung9uzcivmhq/stream.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Hafnir Múlaþings"
+      }
+    ],
+    [
+      "cam:warder:is:seydisfjordur-fjord",
+      "Seyðisfjörður – pohľad do fjordu",
+      "https://s44.ipcamlive.com/streams/2cuswuc9i7kpvx2yj/stream.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Hafnir Múlaþings"
+      }
+    ],
+    [
+      "cam:warder:lv:riga-port-panorama",
+      "Riga – panoráma prístavu",
+      "https://rop.lv/hls/cam1.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Rīgas brīvostas pārvalde"
+      }
+    ],
+    [
+      "cam:warder:lv:daugavgriva-lighthouse",
+      "Riga – maják Daugavgrīva",
+      "https://rop.lv/hls/cam5.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Rīgas brīvostas pārvalde"
+      }
+    ],
+    [
+      "cam:warder:xk:pristina-bus-station",
+      "Priština – autobusová stanica",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/266-akn-5qn-yn0/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "GjirafaVideo"
+      }
+    ],
+    [
+      "cam:warder:xk:pristina-veternik-2",
+      "Priština – Veternik",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/fow-fmi-937-dfk/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "GjirafaVideo"
+      }
+    ],
+    [
+      "cam:warder:xk:pristina-pejton-2",
+      "Priština – Pejton",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/8r3-vis-lpe-q6i/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "GjirafaVideo"
+      }
+    ],
+    [
+      "cam:warder:xk:pristina-bregu-i-diellit-1",
+      "Priština – Bregu i Diellit, pohľad 1",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/jrl-15u-0vp-6r8/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "GjirafaVideo"
+      }
+    ],
+    [
+      "cam:warder:xk:pristina-bregu-i-diellit-2",
+      "Priština – Bregu i Diellit, pohľad 2",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/vq0-9f3-d9n-b77/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "GjirafaVideo"
+      }
+    ],
+    [
+      "cam:warder:hr:nasice-centrum",
+      "Našice – centrum",
+      "https://cdn-007.whatsupcams.com/hls/hr_nasice01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:pula-arena",
+      "Pula – rímsky amfiteáter",
+      "https://cdn-007.whatsupcams.com/hls/hr_pula03.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pamiatky",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:zadar-mestsky-most",
+      "Zadar – mestský most",
+      "https://cdn-007.whatsupcams.com/hls/hr_zadar2.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:is:sudureyri-klofningur-1",
+      "Suðureyri – Klofningur, pohľad 1",
+      "https://bang.snerpa.is/live/live/klofningur1.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:is:sudureyri-klofningur-2",
+      "Suðureyri – Klofningur, pohľad 2",
+      "https://bang.snerpa.is/live/live/klofningur2.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:in:new-delhi-aqi",
+      "New Delhi – mestská panoráma AQI",
+      "https://stream.aqi.in/live/0388000200061280d3b9.m3u8",
+      {
+        "country": "India",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "AQI.in"
+      }
+    ],
+    [
+      "cam:warder:ad:sispony-xalet",
+      "Sispony – údolie Anyós",
+      "https://video.abbahoteles.com/ad/1/master.m3u8",
+      {
+        "country": "Andorra",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "abba Hoteles"
+      }
+    ],
+    [
+      "cam:warder:si:bukovnik-ski",
+      "Ski centrum Bukovnik",
+      "https://cdn-006.whatsupcams.com/hls/si_bukovnik.m3u8",
+      {
+        "country": "Slovinsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:si:gorenja-vas",
+      "Gorenja Vas – panoráma",
+      "https://cdn-005.whatsupcams.com/hls/si_gorenjavas01.m3u8",
+      {
+        "country": "Slovinsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:si:most-na-soci-siroko",
+      "Most na Soči – farma Široko",
+      "https://cdn-004.whatsupcams.com/hls/si_mostnasoci02.m3u8",
+      {
+        "country": "Slovinsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:si:celje-airfield",
+      "Celje – letisko Levec",
+      "https://cdn-002.whatsupcams.com/hls/si_celje05.m3u8",
+      {
+        "country": "Slovinsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Letiská",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:bale-soardo-bembo",
+      "Bale – palác Soardo-Bembo",
+      "https://cdn-003.whatsupcams.com/hls/hr_bale01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:mali-losinj-bay",
+      "Mali Lošinj – panoráma zálivu",
+      "https://cdn-007.whatsupcams.com/hls/hr_mlosinj02.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:pakostane-panorama",
+      "Pakoštane – pobrežná panoráma",
+      "https://cdn-001.whatsupcams.com/hls/hr_pakos1.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:jelsa-marina",
+      "Jelsa – prístav na ostrove Hvar",
+      "https://cdn-007.whatsupcams.com/hls/hr_jelsa01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:si:brezice-hse",
+      "Brežice – priehrada na Sáve",
+      "https://cdn-005.whatsupcams.com/hls/si_hse4_2.m3u8",
+      {
+        "country": "Slovinsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:si:izola-belvedere",
+      "Izola – panoráma z Belvedere",
+      "https://cdn-004.whatsupcams.com/hls/si_izola3.m3u8",
+      {
+        "country": "Slovinsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:si:rogla-jurgovo",
+      "Rogla – zjazdovka Jurgovo",
+      "https://cdn-002.whatsupcams.com/hls/si_rogla5.m3u8",
+      {
+        "country": "Slovinsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:ro:costinesti-evanghelia",
+      "Costinești – vrak lode Evanghelia",
+      "https://w1.webcamromania.ro/ctepavacostinesti/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:vama-veche",
+      "Vama Veche – pláž",
+      "https://w2.webcamromania.ro/vama_veche/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:mangalia-port",
+      "Mangalia – turistický prístav",
+      "https://w4.webcamromania.ro/orasulmangalia/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:is:alvidra-vestur",
+      "Dýrafjörður – Alviðra, pohľad na západ",
+      "https://bang.snerpa.is/live/live/alvidra1.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:is:graenigardur-vestur",
+      "Grænigarður – pohľad na západ",
+      "https://bang.snerpa.is/live/live/steinidjan2.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:si:solkan-soca",
+      "Solkan – rieka Soča pri kajakárskom centre",
+      "https://cdn-005.whatsupcams.com/hls/si_solkankajak.m3u8",
+      {
+        "country": "Slovinsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:novi-vinodolski-main",
+      "Novi Vinodolski – ulica Hrvatskih branitelja",
+      "https://cdn-002.whatsupcams.com/hls/hr_novivinodolski1.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:rijeka-trsat",
+      "Rijeka – pútnické miesto Trsat",
+      "https://cdn-001.whatsupcams.com/hls/hr_trsat01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:lumbarda-prvi-zal",
+      "Lumbarda – pláž Prvi Žal",
+      "https://cdn-005.whatsupcams.com/hls/hr_lumbarda01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:valbiska-ferry",
+      "Krk – trajektový prístav Valbiska",
+      "https://cdn-008.whatsupcams.com/hls/hr_valbiska01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:moscenicka-draga-center",
+      "Mošćenička Draga – centrum",
+      "https://cdn-007.whatsupcams.com/hls/hr_mdraga04.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:nin-beach",
+      "Nin – pláž",
+      "https://cdn-007.whatsupcams.com/hls/hr_nin.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:porec-saint-sinner",
+      "Poreč – nábrežie pri Saint & Sinner",
+      "https://cdn-007.whatsupcams.com/hls/hr_porec02.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:brela-panorama",
+      "Brela – pobrežná panoráma",
+      "https://cdn-007.whatsupcams.com/hls/hr_brela02.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:koprivnica-zrinski",
+      "Koprivnica – námestie Zrinski trg",
+      "https://cdn-007.whatsupcams.com/hls/hr_koprivnica01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:orebic-ferry",
+      "Orebić – trajektový prístav",
+      "https://cdn-007.whatsupcams.com/hls/hr_orebic01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:porto-botte",
+      "Sardínia – pláž Porto Botte",
+      "https://cdn-007.whatsupcams.com/hls/it_giba01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:bol-center-marina",
+      "Brač – centrum a prístav v Bole",
+      "https://cdn-007.whatsupcams.com/hls/hr_bol05.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:sk:smrecany",
+      "Smrečany – bocianie hniezdo",
+      "https://kukaj.profi-net.sk/live/BOCIANY_SMRECANY.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Kukaj.sk"
+      }
+    ],
+    [
+      "cam:warder:sk:mnichova-lehota",
+      "Mníchova Lehota – bocianie hniezdo",
+      "https://kukaj.profi-net.sk/live/BOCIANY_MNICHOVALEHOTA.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Kukaj.sk"
+      }
+    ],
+    [
+      "cam:warder:sk:dolny-stal",
+      "Dolný Štál – bocianie hniezdo",
+      "https://kukaj.profi-net.sk/live/BOCIANY_DOLNYSTAL.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Kukaj.sk"
+      }
+    ],
+    [
+      "cam:warder:sk:likavka-krmidlo",
+      "Likavka – vtáčie kŕmidlo",
+      "https://kukaj.profi-net.sk/live/BUDKALIKAVKA.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Kukaj.sk"
+      }
+    ],
+    [
+      "cam:warder:hr:tkon-kalvarija",
+      "Tkon – vyhliadka Kalvarija na Pašmanský kanál",
+      "https://cdn-006.whatsupcams.com/hls/hr_tkon05.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:tkon-village-marina",
+      "Tkon – obecné nábrežie a marina",
+      "https://cdn-005.whatsupcams.com/hls/hr_tkon06.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:drvenik-marina",
+      "Drvenik – marina",
+      "https://cdn-003.whatsupcams.com/hls/hr_drvenik02.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:zagreb-dubrovnik-square",
+      "Záhreb – námestie bana Jelačića od hotela Dubrovnik",
+      "https://cdn-007.whatsupcams.com/hls/hr_zagreb7.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:is:sudavik",
+      "Súðavík – panoráma",
+      "https://bang.snerpa.is/live/live/sudavik1.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:hr:senj-writers-park-path",
+      "Senj – chodník v Parku spisovateľov",
+      "https://cdn-007.whatsupcams.com/hls/hr_senj11.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:senj-riva-centre",
+      "Senj – promenáda pri centre",
+      "https://cdn-007.whatsupcams.com/hls/hr_senj03.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:baska-voda-panorama",
+      "Baška Voda – panoráma nad marinou",
+      "https://cdn-002.whatsupcams.com/hls/hr_baskavoda2.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:baska-voda-borik",
+      "Baška Voda – pohľad od Boriku na pláž Nikolina",
+      "https://cdn-008.whatsupcams.com/hls/hr_baskavoda5.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hr:tkon-ferry-terminal",
+      "Tkon – pohľad na trajektový terminál z obce",
+      "https://cdn-007.whatsupcams.com/hls/hr_tkon04.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:ro:sfantu-gheorghe-port",
+      "Sfântu Gheorghe – prístav v delte Dunaja",
+      "https://w2.webcamromania.ro/port_sf_gheorghe/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:jurilovca-port",
+      "Jurilovca – prístav",
+      "https://s5.webcamromania.ro/tljurilovca/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:murighiol-port",
+      "Murighiol – prístav v delte Dunaja",
+      "https://w1.webcamromania.ro/murighiol/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:is:seljalandsdalur",
+      "Seljalandsdalur – bežkársky areál",
+      "https://bang.snerpa.is/live/live/seljalandsdalur_mark.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:is:sundahofn-second",
+      "Ísafjörður – Sundahöfn, pohľad 2",
+      "https://bang.snerpa.is/live/live/sundahofn2.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:is:hrafnseyri",
+      "Hrafnseyri – pohľad na Arnarfjörður",
+      "https://bang.snerpa.is/live/live/hrafnseyri.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:is:osholaviti",
+      "Bolungarvík – maják Óshólaviti",
+      "https://bang.snerpa.is/live/live/osholaviti.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:is:varmidalur",
+      "Önundarfjörður – Varmidalur",
+      "https://bang.snerpa.is/live/live/Varmidalur.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:is:dynjandi",
+      "Arnarfjörður – vodopád Dynjandi",
+      "https://bang.snerpa.is/live/live/Dynjandi.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:is:mjolkarvirkjun",
+      "Arnarfjörður – Mjólkárvirkjun",
+      "https://bang.snerpa.is/live/live/mjolka.stream/playlist.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Snerpa"
+      }
+    ],
+    [
+      "cam:warder:ad:ordino-babot",
+      "Ordino – panoráma od hotela abba Ordino Babot",
+      "https://video.abbahoteles.com/ad/2/master.m3u8",
+      {
+        "country": "Andorra",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "abba Hoteles"
+      }
+    ],
+    [
+      "cam:warder:hr:lumbarda-resort",
+      "Korčula – panoráma z Lumbarda Resort",
+      "https://cdn-004.whatsupcams.com/hls/hr_lumbardares01.m3u8",
+      {
+        "country": "Chorvátsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:ro:zanesti-airfield",
+      "Zănești – letisko v okrese Neamț",
+      "https://w2.webcamromania.ro/AerodromZarnesti/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Letiská",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:costinesti-faleza",
+      "Costinești – pobrežná promenáda",
+      "https://w2.webcamromania.ro/FalezaCostinesti/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-partiasfgheorghe",
+      "Straja – zjazdovka Sfântul Gheorghe",
+      "https://w1.webcamromania.ro/partiasfgheorghe/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-sboppaltinis",
+      "Păltiniș – zjazdovka Oncești",
+      "https://w1.webcamromania.ro/sboppaltinis/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-casapoporului",
+      "Bukurešť – Palác parlamentu a Národná katedrála",
+      "https://s5.webcamromania.ro/casapoporului/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-7svvatradornei",
+      "Vatra Dornei – centrum kúpeľného mesta",
+      "https://w2.webcamromania.ro/7svvatradornei/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-cjpalbastra",
+      "Mărișel – modrá zjazdovka",
+      "https://w2.webcamromania.ro/cjpalbastra/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-falticeni",
+      "Fălticeni – panoráma mesta",
+      "https://w1.webcamromania.ro/falticeni/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-wrcam-141",
+      "Ceahlău – severozápadný pohľad z vrchu Toaca",
+      "https://w3.webcamromania.ro/wrcam_141/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-partiagraitoarefoto",
+      "Vârtop – zjazdovka Piatra Grăitoare",
+      "https://w3.webcamromania.ro/partiagraitoarefoto/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-fishermancolibita",
+      "Colibița – jazero pri Fisherman's Resort",
+      "https://w2.webcamromania.ro/FishermanColibita/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Jazerá",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-cetatearasnov",
+      "Râșnov – pevnosť",
+      "https://w1.webcamromania.ro/cetatearasnov/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pamiatky",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-cabanadochia",
+      "Ceahlău – horská chata Dochia",
+      "https://w2.webcamromania.ro/CabanaDochia/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-mestecanis",
+      "Mestecăniș – horský priesmyk",
+      "https://w1.webcamromania.ro/mestecanis/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-svcampulungmoldovenesc",
+      "Câmpulung Moldovenesc – pohľad na mesto",
+      "https://w2.webcamromania.ro/svcampulungmoldovenesc/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-piatauniriiiasi",
+      "Iași – námestie Piața Unirii",
+      "https://w1.webcamromania.ro/piatauniriiiasi/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-bvpruia",
+      "Poiana Brașov – zjazdovka Ruia",
+      "https://w2.webcamromania.ro/bvpruia/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-partiatransalpina",
+      "Vidra – horná zjazdovka Transalpina (2 000 m)",
+      "https://w1.webcamromania.ro/partiatransalpina/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-piataromanab",
+      "Bukurešť – námestie Piața Romană",
+      "https://s5.webcamromania.ro/piataromanab/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:ro:wr-orasulbrasov",
+      "Brașov – panoráma mesta z vrchu Tâmpa",
+      "https://w2.webcamromania.ro/OrasulBrasov/index.m3u8",
+      {
+        "country": "Rumunsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Webcam România"
+      }
+    ],
+    [
+      "cam:warder:me:kolasin-troglava",
+      "Kolašin 1600 – výhľad od reštaurácie Troglava",
+      "https://skijalista.me/api/kamere/restoran/video/2cam.m3u8",
+      {
+        "country": "Čierna Hora",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Skijališta Crne Gore"
+      }
+    ],
+    [
+      "cam:warder:me:kolasin-k8-base",
+      "Kolašin 1600 – nástupná stanica lanovky K8",
+      "https://skijalista.me/api/kamere/k8-pocetna/video/3cam.m3u8",
+      {
+        "country": "Čierna Hora",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Skijališta Crne Gore"
+      }
+    ],
+    [
+      "cam:warder:me:kolasin-sidro",
+      "Kolašin 1600 – vlek Sidro",
+      "https://skijalista.me/api/kamere/sidro/video/4cam.m3u8",
+      {
+        "country": "Čierna Hora",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Skijališta Crne Gore"
+      }
+    ],
+    [
+      "cam:warder:bg:burgas-bogoridi",
+      "Burgas – centrum, bulvár Bogoridi",
+      "https://pics.smartburgas.eu/m3u8/burgas_town_Center.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Smart Burgas"
+      }
+    ],
+    [
+      "cam:warder:bg:burgas-atanasovsko",
+      "Burgas – Atanasovské jazero",
+      "https://pics.smartburgas.eu/m3u8/biorasnoobrasie.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Smart Burgas"
+      }
+    ],
+    [
+      "cam:warder:bg:burgas-kooperator",
+      "Burgas – križovatka Kooperator",
+      "https://pics.smartburgas.eu/m3u8/kooperator.m3u8",
+      {
+        "country": "Bulharsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Smart Burgas"
+      }
+    ],
+    [
+      "cam:warder:no:bergen-aasaneveien",
+      "Bergen – Åsaneveien",
+      "https://stream1.vossaskyen.no/bt/Aasanevegen.stream/chunklist_w385070760.m3u8",
+      {
+        "country": "Nórsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Bergens Tidende"
+      }
+    ],
+    [
+      "cam:warder:no:bergen-danmarksplass",
+      "Bergen – Danmarksplass",
+      "https://stream1.vossaskyen.no/bt/Danmarksplass.stream/chunklist_w1204912616.m3u8",
+      {
+        "country": "Nórsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Bergens Tidende"
+      }
+    ],
+    [
+      "cam:warder:no:bergen-vagen",
+      "Bergen – prístav Vågen",
+      "https://stream1.vossaskyen.no/bt/Vaagen.stream/chunklist_w1039039998.m3u8",
+      {
+        "country": "Nórsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Bergens Tidende"
+      }
+    ],
+    [
+      "cam:warder:kr:yongpyong-red",
+      "Yongpyong – zjazdovka Red",
+      "https://live.yongpyong.co.kr/cam08/index.m3u8",
+      {
+        "country": "Južná Kórea",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "MONA Yongpyong"
+      }
+    ],
+    [
+      "cam:warder:kr:yongpyong-pink",
+      "Yongpyong – zjazdovka Pink",
+      "https://live.yongpyong.co.kr/cam10/index.m3u8",
+      {
+        "country": "Južná Kórea",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "MONA Yongpyong"
+      }
+    ],
+    [
+      "cam:warder:kr:yongpyong-yellow",
+      "Yongpyong – zjazdovka Yellow",
+      "https://live.yongpyong.co.kr/cam11/index.m3u8",
+      {
+        "country": "Južná Kórea",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "MONA Yongpyong"
+      }
+    ],
+    [
+      "cam:warder:kr:yongpyong-megagreen",
+      "Yongpyong – zjazdovka Megagreen",
+      "https://live.yongpyong.co.kr/cam04/index.m3u8",
+      {
+        "country": "Južná Kórea",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "MONA Yongpyong"
+      }
+    ],
+    [
+      "cam:warder:kr:yongpyong-balwangsan",
+      "Yongpyong – Balwangsan Skywalk",
+      "https://live.yongpyong.co.kr/cam01/index.m3u8",
+      {
+        "country": "Južná Kórea",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "MONA Yongpyong"
+      }
+    ],
+    [
+      "cam:warder:kr:yongpyong-entrance",
+      "Yongpyong – vstup do strediska",
+      "https://live.yongpyong.co.kr/cam05/index.m3u8",
+      {
+        "country": "Južná Kórea",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "MONA Yongpyong"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-abercrombie",
+      "Port Louis – Abercrombie",
+      "https://stream.myt.mu/prod/ABERCROMBIE.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-casernes-brabant",
+      "Port Louis – Casernes, Brabant Street",
+      "https://stream.myt.mu/prod/CASERNES_BRABANT_STREET.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-casernes-centrum",
+      "Port Louis – Casernes, smer centrum",
+      "https://stream.myt.mu/prod/CASERNES_CITY_CENTRE.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-deschartes",
+      "Port Louis – križovatka Deschartres Street",
+      "https://stream.myt.mu/prod/DESCHARTES_JUNCTION.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-gare-du-nord-2",
+      "Port Louis – Gare du Nord, autobusová stanica",
+      "https://stream.myt.mu/prod/GARD_DU_NORD_2.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-old-moka-road",
+      "Port Louis – Old Moka Road",
+      "https://stream.myt.mu/prod/OLD_MOKA_ROAD.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-orleans",
+      "Port Louis – Orléans Street",
+      "https://stream.myt.mu/prod/ORLEANS_STREET.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-plaine-lauzun-sever",
+      "Port Louis – Plaine Lauzun, sever",
+      "https://stream.myt.mu/prod/PLAINE_LAUZUN_NORTH.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-plaine-lauzun-juh",
+      "Port Louis – Plaine Lauzun, juh",
+      "https://stream.myt.mu/prod/PLAINE_LAUZUN_SOUTH.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-queen-street-1",
+      "Port Louis – Queen Street, pohľad 1",
+      "https://stream.myt.mu/prod/QUEEN_STREET_1.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-queen-street-2",
+      "Port Louis – Queen Street, pohľad 2",
+      "https://stream.myt.mu/prod/QUEEN_STREET_2.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:mu:port-louis-immaculee",
+      "Port Louis – križovatka pri Immaculée",
+      "https://stream.myt.mu/prod/immaculee.stream_720p/playlist.m3u8",
+      {
+        "country": "Maurícius",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Mauritius Telecom"
+      }
+    ],
+    [
+      "cam:warder:is:grimsey-1",
+      "Grímsey – prístav, pohľad 1",
+      "https://myndavelar.port.is/grimsey1/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:is:grimsey-2",
+      "Grímsey – prístav, pohľad 2",
+      "https://myndavelar.port.is/grimsey2/index.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Port of Akureyri"
+      }
+    ],
+    [
+      "cam:warder:jm:negril-cocolapalm",
+      "Negril – Seven Mile Beach, CocoLaPalm",
+      "https://video1.earthcam.com/myearthcam/eb1bf0a53bae412e8e207e8ddf18de5a.flv/playlist.m3u8",
+      {
+        "country": "Jamajka",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "CocoLaPalm / EarthCam"
+      }
+    ],
+    [
+      "cam:warder:me:kolasin-k8-top",
+      "Kolašin 1600 – horná stanica lanovky K8",
+      "https://skijalista.me/api/kamere/k8-okretna/video/1cam.m3u8",
+      {
+        "country": "Čierna Hora",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Skijališta Crne Gore"
+      }
+    ],
+    [
+      "cam:warder:lt:nida-baltic-beach",
+      "Nida – pláž pri Baltskom mori",
+      "https://s27.ipcamlive.com/streams/1bzqncimdh4w0n5yw/stream.m3u8",
+      {
+        "country": "Litva",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Neringa Municipality"
+      }
+    ],
+    [
+      "cam:warder:lt:juodkrante-baltic-beach",
+      "Juodkrantė – pláž pri Baltskom mori",
+      "https://s46.ipcamlive.com/streams/2etjlsm9pvye4wpgx/stream.m3u8",
+      {
+        "country": "Litva",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Kas vyksta Neringoje"
+      }
+    ],
+    [
+      "cam:warder:fo:stykkid",
+      "Stykkið",
+      "https://s27.ipcamlive.com/streams/1baognfwhaxuhvedp/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:nolsoy",
+      "Nólsoy",
+      "https://s44.ipcamlive.com/streams/2cjsp5cuypqzei9iv/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:hestur",
+      "Hestur",
+      "https://s27.ipcamlive.com/streams/1bsurguvail9mqez7/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:tvoroyri",
+      "Tvøroyri – prístav",
+      "https://s46.ipcamlive.com/streams/2ecswoongnc859mqt/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:sandur",
+      "Sandur",
+      "https://s5.ipcamlive.com/streams/05auy4hkbemqie3qr/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:skopun-eystur",
+      "Skopun – východ",
+      "https://s27.ipcamlive.com/streams/1bbmns6l4jkwrxrqu/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:nordragota",
+      "Norðragøta",
+      "https://s5.ipcamlive.com/streams/05avgzilsdpwfuq2p/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:hvannasund",
+      "Hvannasund",
+      "https://s27.ipcamlive.com/streams/1berq8tnagsygpmq3/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:xk:batllave",
+      "Batllava – jazero",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/csp-55q-v2g-cls/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:xk:cagllavice-kosova",
+      "Çagllavicë – kruhový objazd",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/0lw-i4w-afw-9pp/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:xk:decan",
+      "Deçan – panoráma",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/e1f-oy3-gat-494/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:xk:fushe-kosova",
+      "Fushë Kosovë – panoráma",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/5zv-jaz-xqj-y20/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:xk:gjakove",
+      "Gjakovë – centrum",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/txu-9qc-kab-9fm/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:xk:prizren-ambienti",
+      "Prizren – panoráma centra a Kamenný most",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/ot9-y9c-qoh-yoi/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:xk:rrethi-i-arabeve",
+      "Priština – Rrethi i Arabëve",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/6e1-odv-tb6-izw/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:xk:brezovica",
+      "Brezovica – lyžiarske stredisko, pohľad 1",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/2ou-jkw-pro-np1/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:xk:brezovica2",
+      "Brezovica – lyžiarske stredisko, pohľad 2",
+      "https://gjirafa-video-live.gjirafa.net/gjvideo-slow/4ts-tn1-9do-044/index.m3u8",
+      {
+        "country": "Kosovo",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Gjirafa Video"
+      }
+    ],
+    [
+      "cam:warder:do:cabarete-palm-beach-condos",
+      "Cabarete – Palm Beach Condos",
+      "https://s35.ipcamlive.com/streams/23bvel9a8zvt42o3s/stream.m3u8",
+      {
+        "country": "Dominikánska republika",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Cabarete Palm Beach Condos"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-559",
+      "Červenohorské sedlo – dojazd žltej zjazdovky",
+      "https://media.webcamlive.cz/webcamlive/streams/cam559.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-815",
+      "Červenohorské sedlo – dojazd modrej zjazdovky",
+      "https://media.webcamlive.cz/webcamlive/streams/cam815.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-967",
+      "Poděbrady – nábrežie z lode Král Jiří",
+      "https://media.webcamlive.cz/webcamlive/streams/cam967.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-800",
+      "Rejvíz – bežkárska trasa pri chate Férovka",
+      "https://media.webcamlive.cz/webcamlive/streams/cam800.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-977",
+      "Mezihoří pri Chomutove – malá zjazdovka",
+      "https://media.webcamlive.cz/webcamlive/streams/cam977.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-512",
+      "Branná – lyžiarsky areál",
+      "https://media.webcamlive.cz/webcamlive/streams/cam512.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-699",
+      "Dolní Lomná – chata Severka, otočný záber",
+      "https://media.webcamlive.cz/webcamlive/streams/cam699.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-911",
+      "Filipovice – horná stanica lanovky",
+      "https://media.webcamlive.cz/webcamlive/streams/cam911.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-151",
+      "Karolinka – otočný pohľad na lyžiarsky areál",
+      "https://media.webcamlive.cz/webcamlive/streams/cam151.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-16",
+      "Troják – otočná kamera na svahu A",
+      "https://media.webcamlive.cz/webcamlive/streams/cam16.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-2",
+      "Troják – nástup na vlek, svah A",
+      "https://media.webcamlive.cz/webcamlive/streams/cam2.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:cz:webcamlive-556",
+      "Branná – červená zjazdovka Jednička",
+      "https://media.webcamlive.cz/webcamlive/streams/cam556.m3u8",
+      {
+        "country": "Česko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "WebCamLive.cz"
+      }
+    ],
+    [
+      "cam:warder:is:hlidarfjall-strytuskali",
+      "Akureyri – Hlíðarfjall, panoráma od Strýtuskáli",
+      "https://s175.ipcamlive.com/streams/afe5mnbzqxvauw2he/stream.m3u8",
+      {
+        "country": "Island",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Hlíðarfjall Akureyri"
+      }
+    ],
+    [
+      "cam:warder:es:maspalomas-surf",
+      "Gran Canaria – Maspalomas, surfový záber",
+      "https://camserver2.in2thebeach.es/streams/playa-maspalomas-surf/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:maspalomas-plaza",
+      "Gran Canaria – Playa de Maspalomas",
+      "https://camserver2.in2thebeach.es/streams/playa-de-maspalomas/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:punta-las-burras",
+      "Gran Canaria – San Agustín, Punta de Las Burras",
+      "https://camserver2.in2thebeach.es/streams/las_burras_san_agustin/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:gran-canaria-puerto-rico",
+      "Gran Canaria – panoráma letoviska Puerto Rico",
+      "https://camserver2.in2thebeach.es/streams/puertorico1/index.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:fo:kaldbak",
+      "Kaldbak – záliv a prístav",
+      "https://s27.ipcamlive.com/streams/1b4hrz8zpfic25uld/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:kollafjordur",
+      "Kollafjørður – fjord zo Signabøuru",
+      "https://s27.ipcamlive.com/streams/1bb0nrtnzosdegymu/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:hoyvik",
+      "Tórshavn – Hoyvík",
+      "https://s27.ipcamlive.com/streams/1br4xzh9c1o38ugke/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:fo:velbastadur",
+      "Velbastaður – pobrežie ostrova Streymoy",
+      "https://s5.ipcamlive.com/streams/05ijwoa5k0vdgikr2/stream.m3u8",
+      {
+        "country": "Faerské ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Faroe Islands Live"
+      }
+    ],
+    [
+      "cam:warder:sk:krmidlo-fatra-real",
+      "Vtáčie kŕmidlo Fatra Real",
+      "https://kukaj.profi-net.sk:443/live/SPEVAVCERK2.stream/playlist.m3u8",
+      {
+        "country": "Slovensko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "KUKAJ.sk"
+      }
+    ],
+    [
+      "cam:warder:ky:casa-caribe",
+      "Grand Cayman – Seven Mile Beach, Casa Caribe",
+      "https://s69.ipcamlive.com/streams/45wl1ocg6nucehxqq/stream.m3u8",
+      {
+        "country": "Kajmanie ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Casa Caribe / IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:ky:meridian",
+      "Grand Cayman – Seven Mile Beach, The Meridian",
+      "https://s90.ipcamlive.com/streams/5aujszou84wnibpvh/stream.m3u8",
+      {
+        "country": "Kajmanie ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "The Meridian / IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:ky:south-bay-beach-club",
+      "Grand Cayman – Seven Mile Beach, South Bay Beach Club",
+      "https://s81.ipcamlive.com/streams/51q7daqpkchzavwzb/stream.m3u8",
+      {
+        "country": "Kajmanie ostrovy",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "South Bay Beach Club / IPCamLive"
+      }
+    ],
+    [
+      "cam:warder:mx:cancun-nizuc-beach",
+      "Cancún – pláž NIZUC",
+      "https://s81.ipcamlive.com/streams/51r542ythee6dlnac/stream.m3u8",
+      {
+        "country": "Mexiko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "NIZUC Resort & Spa / IPCamLive"
+      }
+    ],
+["cam:warder:sx:sea-palace-great-bay","Philipsburg – pláž Great Bay pri Sea Palace","https://s132.ipcamlive.com/streams/84ri4lano5aj9tklo/stream.m3u8",{"country":"Svätý Martin (hol.)","camera":true,"badge":"CAM","category":"Pláže","provider":"Sea Palace Resort"}],
+["cam:warder:mq:anses-darlet-zaliv","Les Anses d’Arlet – záliv a kotvisko","https://visionenvironnement.quanteec.com/contents/encodings/live/8cdb559a-eaa6-46ad-746c-7561-6665-64-807c-ea68d53b4326d/master.m3u8",{"country":"Martinik","camera":true,"badge":"CAM","category":"Pobrežie","provider":"Vision-Environnement"}],
+["cam:warder:ai:meads-bay-malliouhana","Meads Bay – pláž pri Malliouhana","https://video1.earthcam.com/myearthcam/4d309381a7623d3b8eabc66d3458b14a.flv/playlist.m3u8",{"country":"Anguilla","camera":true,"badge":"CAM","category":"Pláže","provider":"EarthCam / Malliouhana"}],
+["cam:warder:hk:grantham-academy","Grantham Hospital – pohľad z Jockey Club Building","https://s131.ipcamlive.com/streams/83c5l3rtbuqbfa0ow/stream.m3u8",{"country":"Hongkong","camera":true,"badge":"CAM","category":"Mestá","provider":"Hong Kong Hospital Authority"}],
+["cam:warder:hk:grantham-main-block","Grantham Hospital – pohľad z hlavnej budovy","https://s179.ipcamlive.com/streams/b3g17up5uhaol0eyi/stream.m3u8",{"country":"Hongkong","camera":true,"badge":"CAM","category":"Mestá","provider":"Hong Kong Hospital Authority"}],
+["cam:warder:hk:grantham-heart-centre","Grantham Hospital – pohľad z Kwok Tak Seng Heart Centre","https://s180.ipcamlive.com/streams/b4iyvlp3zz4fg608j/stream.m3u8",{"country":"Hongkong","camera":true,"badge":"CAM","category":"Mestá","provider":"Hong Kong Hospital Authority"}],
+["cam:warder:hk:kwong-wah","Kwong Wah Hospital – Kwong Wa Street","https://s81.ipcamlive.com/streams/51o5pbzm0wdtczrjc/stream.m3u8",{"country":"Hongkong","camera":true,"badge":"CAM","category":"Mestá","provider":"Hong Kong Hospital Authority"}],
+["cam:warder:hk:kai-tak-a","Kai Tak Hospital – pohľad z detskej nemocnice (A)","https://s72.ipcamlive.com/streams/48e4mr5ztva8yisi6/stream.m3u8",{"country":"Hongkong","camera":true,"badge":"CAM","category":"Mestá","provider":"Hong Kong Hospital Authority"}],
+    ["cam:warder:bg:burgas-1","Burgas – kruhový objazd Metro","https://pics.smartburgas.eu/m3u8/burgas_live_4k.m3u8",{"country":"Bulharsko","camera":true,"badge":"CAM","category":"Doprava","provider":"Smart Burgas"}],
+    ["cam:warder:bg:burgas-2","Burgas – pláž pri Neptun","https://pics.smartburgas.eu/m3u8/burgas_live2_hd.m3u8",{"country":"Bulharsko","camera":true,"badge":"CAM","category":"Pláže","provider":"Smart Burgas"}],
+    ["cam:warder:bg:burgas-3","Burgas – Mostik, prímorský park","https://pics.smartburgas.eu/m3u8/burgas_live3_hd.m3u8",{"country":"Bulharsko","camera":true,"badge":"CAM","category":"Mestá","provider":"Smart Burgas"}],
+    ["cam:warder:bg:burgas-4","Burgas – pobrežná cyklotrasa Kapani – Solnitsi","https://pics.smartburgas.eu/m3u8/burgas_live4_hd.m3u8",{"country":"Bulharsko","camera":true,"badge":"CAM","category":"Pláže","provider":"Smart Burgas"}],
+    ["cam:warder:bg:burgas-5","Burgas – bulvár Yakim Yakimov","https://pics.smartburgas.eu/m3u8/burgas_live_5_4k.m3u8",{"country":"Bulharsko","camera":true,"badge":"CAM","category":"Doprava","provider":"Smart Burgas"}],
+    ["cam:warder:bg:burgas-9","Burgas – promenáda v prímorskom parku","https://pics.smartburgas.eu/m3u8/k44.m3u8",{"country":"Bulharsko","camera":true,"badge":"CAM","category":"Mestá","provider":"Smart Burgas"}],
+    ["cam:warder:bg:burgas-10","Burgas – Sea Casino, vyhliadková terasa","https://pics.smartburgas.eu/m3u8/k25.m3u8",{"country":"Bulharsko","camera":true,"badge":"CAM","category":"Mestá","provider":"Smart Burgas"}],
+    ["cam:warder:ro:digi-arad","Arad – cestná panoráma","https://digilive.rcs-rds.ro/digilivedge/arad_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Doprava","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-baia-mare","Baia Mare – panoráma mesta","https://digilive.rcs-rds.ro/digilivedge/baia_mare_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-brasov","Brașov – pohľad na cestu","https://digilive.rcs-rds.ro/digilivedge/brasov_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Doprava","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-focsani","Focșani – panoráma mesta","https://digilive.rcs-rds.ro/digilivedge/focsani_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-galati","Galați – centrum mesta","https://digilive.rcs-rds.ro/digilivedge/galati_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-galati2","Galați – nábrežie Dunaja","https://digilive.rcs-rds.ro/digilivedge/galati2_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Prístavy","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-iasi","Iași – pohľad na kostol a ulicu","https://digilive.rcs-rds.ro/digilivedge/iasi_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-lipova","Lipova – panorama mesta","https://digilive.rcs-rds.ro/digilivedge/lipova_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-nadlac","Nădlac – hlavná cesta","https://digilive.rcs-rds.ro/digilivedge/nadlac_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Doprava","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-piatra-neamt","Piatra Neamț – panoráma mesta","https://digilive.rcs-rds.ro/digilivedge/piatra_neamt_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-pitesti-centru","Pitești – centrum","https://digilive.rcs-rds.ro/digilivedge/pitesti_centru_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-ploiesti-centru","Ploiești – centrum","https://digilive.rcs-rds.ro/digilivedge/ploiesti_centru_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-poiana-brasov","Poiana Brașov – pohľad na stredisko","https://digilive.rcs-rds.ro/digilivedge/poiana_brasov_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Lyžovanie","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-predeal","Predeal – pohľad na hory a cestu","https://digilive.rcs-rds.ro/digilivedge/predeal_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Hory","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-resita","Reșița – pohľad na centrum","https://digilive.rcs-rds.ro/digilivedge/resita_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-satu-mare","Satu Mare – centrum","https://digilive.rcs-rds.ro/digilivedge/satu_mare_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-slatina","Slatina – panoráma mesta","https://digilive.rcs-rds.ro/digilivedge/slatina_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Mestá","provider":"DIGI România"}],
+    ["cam:warder:ro:digi-vaslui","Vaslui – kruhový objazd v meste","https://digilive.rcs-rds.ro/digilivedge/vaslui_desktop.stream/index.m3u8",{"country":"Rumunsko","camera":true,"badge":"CAM","category":"Doprava","provider":"DIGI România"}],
+    ["cam:warder:lt:aukstagire","Aukštagirė – dolná stanica vleku","https://stream.tlist.eu/memfs/003fccf7-8078-4ffe-b0bd-3ee62a678ae9.m3u8",{"country":"Litva","camera":true,"badge":"CAM","category":"Lyžovanie","provider":"Aukštagirė / Lietuvos Kameros (CC BY 4.0)"}],
+    ["cam:warder:lt:vilnius-white-bridge","Vilnius – Biely most cez Neris","https://tiesiogiai.kameros.com/stream/cam1.m3u8",{"country":"Litva","camera":true,"badge":"CAM","category":"Mestá","provider":"Lietuvos Kameros"}],
+    ["cam:warder:lt:plytine","Vilnius – motokárová dráha Plytinė","https://live3.plytineskartodromas.lt/memfs/33d223e3-52ba-4729-bcef-ce5519234b58.m3u8",{"country":"Litva","camera":true,"badge":"CAM","category":"Mestá","provider":"Plytinės kartodromas (CC BY 4.0)"}],
+    [
+      "cam:warder:lv:riekstukalns-hlavna",
+      "Riekstukalns – hlavná zjazdovka",
+      "https://s75.ipcamlive.com/streams/4bry9zbeh2osajumk/stream.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Riekstukalns"
+      }
+    ],
+    [
+      "cam:warder:lv:zagarkalns-cirulkalns",
+      "Cēsis – Cīruļkalns / Žagarkalns",
+      "https://s75.ipcamlive.com/streams/4b1y6sgcoorldnqke/stream.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Žagarkalns"
+      }
+    ],
+    [
+      "cam:warder:lv:zagarkalns-cirulkalns-opacne",
+      "Cēsis – Žagarkalns / Cīruļkalns",
+      "https://s75.ipcamlive.com/streams/4bisy41wenk3pfgox/stream.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Žagarkalns"
+      }
+    ],
+    [
+      "cam:warder:lv:zagarkalns-vrchol",
+      "Cēsis – Žagarkalns, hlavný vrchol",
+      "https://s75.ipcamlive.com/streams/4bumknuip9vqba08s/stream.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Žagarkalns"
+      }
+    ],
+    [
+      "cam:warder:lv:zagarkalns-skolska",
+      "Cēsis – Žagarkalns, školská zjazdovka",
+      "https://s75.ipcamlive.com/streams/4bmpmzrbbzhgudqus/stream.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Žagarkalns"
+      }
+    ],
+    [
+      "cam:warder:lv:zagarkalns-vyuka",
+      "Cēsis – Žagarkalns, výuková zóna",
+      "https://s75.ipcamlive.com/streams/4bsjxfrphfamj8auw/stream.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Žagarkalns"
+      }
+    ],
+    [
+      "cam:warder:lv:zagarkalns-rozhliadna",
+      "Cēsis – Žagarkalns, pohľad z rozhľadne",
+      "https://s46.ipcamlive.com/streams/2egcmd5mpwo0vnvsr/stream.m3u8",
+      {
+        "country": "Lotyšsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Žagarkalns"
+      }
+    ],
+    [
+      "cam:warder:es:tenerife-el-medano",
+      "Tenerife – pláž El Médano",
+      "https://s170.ipcamlive.com/streams/aauirzoqaxumecths/stream.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:lanzarote-la-santa",
+      "Lanzarote – La Santa, rezort na pobreží",
+      "https://s167.ipcamlive.com/streams/a7lccrdd6o7lmuy9q/stream.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:es:tenerife-altagay",
+      "Tenerife – prírodné bazény Altagay",
+      "https://s61.ipcamlive.com/streams/3dvty0pxmbvobfgq8/stream.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "in2theBeach"
+      }
+    ],
+    [
+      "cam:warder:ba:vivo-ah-poljice",
+      "Jahorina – ApartHotel Poljice",
+      "https://livestream.vivo.ba/ah-poljice.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "VIVO"
+      }
+    ],
+    [
+      "cam:warder:ba:vivo-hotel-horizont",
+      "Jahorina – Hotel Horizont, zjazdovka",
+      "https://livestream.vivo.ba/hotel-horizont.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "VIVO"
+      }
+    ],
+    [
+      "cam:warder:ba:vivo-hotel-lavina",
+      "Jahorina – Hotel Lavina, svah",
+      "https://livestream.vivo.ba/hotel-lavina.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "VIVO"
+      }
+    ],
+    [
+      "cam:warder:ba:vivo-hotel-termag",
+      "Jahorina – Hotel Termag, panoráma Poljice",
+      "https://livestream.vivo.ba/hotel-termag.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "VIVO"
+      }
+    ],
+    [
+      "cam:warder:ba:vivo-ravna-planina",
+      "Ravna Planina – pohľad na zjazdovku",
+      "https://livestream.vivo.ba/ravna-planina.m3u8",
+      {
+        "country": "Bosna a Hercegovina",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "VIVO"
+      }
+    ],
+    [
+      "cam:warder:gy:pixels-cam1",
+      "Georgetown – Harbour Bridge, východ",
+      "https://stream.pixelsgy.com/hls/cam1_master/index.m3u8",
+      {
+        "country": "Guyana",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Pixels Guyana"
+      }
+    ],
+    [
+      "cam:warder:gy:pixels-cam2",
+      "Harbour Bridge – západ",
+      "https://stream.pixelsgy.com/hls/cam2_master/index.m3u8",
+      {
+        "country": "Guyana",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Pixels Guyana"
+      }
+    ],
+    [
+      "cam:warder:gy:pixels-cam3",
+      "Diamond – East Bank Demerara",
+      "https://stream.pixelsgy.com/hls/cam3_master/index.m3u8",
+      {
+        "country": "Guyana",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Pixels Guyana"
+      }
+    ],
+    [
+      "cam:warder:gy:pixels-cam4",
+      "Georgetown – križovatka DSL",
+      "https://stream.pixelsgy.com/hls/cam4_master/index.m3u8",
+      {
+        "country": "Guyana",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Pixels Guyana"
+      }
+    ],
+    [
+      "cam:warder:gy:pixels-cam6",
+      "Houston – East Bank Demerara",
+      "https://stream.pixelsgy.com/hls/cam6_master/index.m3u8",
+      {
+        "country": "Guyana",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Pixels Guyana"
+      }
+    ],
+    [
+      "cam:warder:gy:pixels-cam9",
+      "Vreed en Hoop – križovatka",
+      "https://stream.pixelsgy.com/hls/cam9_master/index.m3u8",
+      {
+        "country": "Guyana",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Pixels Guyana"
+      }
+    ],
+    [
+      "cam:warder:gy:pixels-cam11",
+      "Mon Repos – hlavná cesta",
+      "https://stream.pixelsgy.com/hls/cam11_master/index.m3u8",
+      {
+        "country": "Guyana",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "Pixels Guyana"
+      }
+    ],
+    [
+      "cam:warder:mo:dsat-63",
+      "Most Sai Van – smer Macao",
+      "https://streaming1.dsatmacau.com/traffic/b1312.m3u8",
+      {
+        "country": "Macao – OAO Číny",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "DSAT Macao"
+      }
+    ],
+    [
+      "cam:warder:mo:dsat-96",
+      "Most Amizade – panoráma smer Macao",
+      "https://streaming1.dsatmacau.com/traffic/b1025.m3u8",
+      {
+        "country": "Macao – OAO Číny",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "DSAT Macao"
+      }
+    ],
+    [
+      "cam:warder:mo:dsat-107",
+      "Most Sai Van – stred, smer Macao",
+      "https://streaming1.dsatmacau.com/traffic/b1245.m3u8",
+      {
+        "country": "Macao – OAO Číny",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "DSAT Macao"
+      }
+    ],
+    [
+      "cam:warder:mo:dsat-161",
+      "Most Macao – strana Macao, smer Taipa",
+      "https://streaming1.dsatmacau.com/traffic/b1411.m3u8",
+      {
+        "country": "Macao – OAO Číny",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "DSAT Macao"
+      }
+    ],
+    [
+      "cam:warder:mo:dsat-163",
+      "Most Macao – stred, smer Macao",
+      "https://streaming1.dsatmacau.com/traffic/b1439.m3u8",
+      {
+        "country": "Macao – OAO Číny",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Doprava",
+        "provider": "DSAT Macao"
+      }
+    ],
+    [
+      "cam:warder:nz:corolive-whangamata",
+      "Whangamatā – panoráma pobrežia",
+      "https://api.corolive.nz/memfs/d456ab62-df95-4872-a96a-734ff455996e.m3u8",
+      {
+        "country": "Nový Zéland",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "CoroLive"
+      }
+    ],
+    [
+      "cam:warder:nz:corolive-thames",
+      "Thames – pobrežie z výšky",
+      "https://api.corolive.nz/memfs/afb4677d-4dc4-44e9-94dd-de5fb0b68c29.m3u8",
+      {
+        "country": "Nový Zéland",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "CoroLive"
+      }
+    ],
+    [
+      "cam:warder:nz:predictwind-orakei-marina",
+      "Auckland – Ōrākei Marina",
+      "https://stream.predictwind.com/hls/Orakei-Marina/index.m3u8",
+      {
+        "country": "Nový Zéland",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Ōrākei Marina / PredictWind"
+      }
+    ],
+    [
+      "cam:warder:nz:predictwind-kohi-yacht-club",
+      "Auckland – Kohimarama, pohľad na záliv",
+      "https://stream.predictwind.com/hls/Kohi-Yacht-Club/index.m3u8",
+      {
+        "country": "Nový Zéland",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Kohimarama Yacht Club / PredictWind"
+      }
+    ],
+    [
+      "cam:warder:kg:elcat-karakol-vezd",
+      "Karakol – vstup do mesta",
+      "https://webcam.elcat.kg/Karakol_Vezd_25_11_2019/index.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "ElCat"
+      }
+    ],
+    [
+      "cam:warder:kg:kt-camera37",
+      "Boom – horská roklina a cesta k Issyk-Kul",
+      "https://stream.kt.kg:5443/live/camera37.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Kyrgyztelecom"
+      }
+    ],
+    [
+      "cam:warder:kg:kt-camera16",
+      "Balykchy – pláž Green City, jazero Issyk-Kul",
+      "https://stream.kt.kg:5443/live/camera16.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Kyrgyztelecom"
+      }
+    ],
+    [
+      "cam:warder:kg:kt-camera42",
+      "Bosteri – panoráma pri jazere Issyk-Kul",
+      "https://stream.kt.kg:5443/live/camera42.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Kyrgyztelecom"
+      }
+    ],
+    [
+      "cam:warder:kg:kt-camera21",
+      "Tüp – panoráma obce a jazera",
+      "https://stream.kt.kg:5443/live/camera21.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Kyrgyztelecom"
+      }
+    ],
+    [
+      "cam:warder:kg:kt-camera12",
+      "Karakol – panoráma mesta",
+      "https://stream.kt.kg:5443/live/camera12.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Kyrgyztelecom"
+      }
+    ],
+    [
+      "cam:warder:kg:kt-camera39",
+      "Karkyra – panoráma hôr",
+      "https://stream.kt.kg:5443/live/camera39.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "Kyrgyztelecom"
+      }
+    ],
+    [
+      "cam:warder:kg:kt-camera19",
+      "Bokonbajevo – panoráma južného pobrežia Issyk-Kul",
+      "https://stream.kt.kg:5443/live/camera19.m3u8",
+      {
+        "country": "Kirgizsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "Kyrgyztelecom"
+      }
+    ],
+    [
+      "cam:warder:gr:meteogriva-analipsi-beach",
+      "Kréta – pláž Analipsi",
+      "https://stream.meteocamgp.com/HersonisosAnalipsi/video.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "MeteoGriva"
+      }
+    ],
+    [
+      "cam:warder:gr:meteogriva-sirtaki",
+      "Kréta – Analipsi, panoráma obce a mora",
+      "https://stream.meteocamgp.com/sirtaki/video.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Sirtaki Tavern / MeteoGriva"
+      }
+    ],
+    [
+      "cam:warder:gr:meteogriva-griva2",
+      "Griva – pohľad na obec a údolie",
+      "https://stream.meteocamgp.com/griva2/index.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "MeteoGriva"
+      }
+    ],
+    [
+      "cam:warder:gr:meteogriva-griva3",
+      "Griva – centrum obce",
+      "https://stream.meteocamgp.com/griva3/video.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "MeteoGriva"
+      }
+    ],
+    [
+      "cam:warder:gr:meteogriva-griva4",
+      "Griva – výhľad na hory Paiko",
+      "https://stream.meteocamgp.com/griva4/video.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "MeteoGriva"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-anti1",
+      "Antikyra – prístav a záliv",
+      "https://livecameras.gr:30443/live/anti1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-anti2",
+      "Antikyra – horská panoráma",
+      "https://livecameras.gr:30443/live/anti2/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-kopa1",
+      "Agios Dimitrios – panoráma Boiótie",
+      "https://livecameras.gr:30443/live/kopa1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-andro1",
+      "Andronianoi – panoráma ostrova Euboia",
+      "https://livecameras.gr:30443/live/andro1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-gaval1",
+      "Gavalou – pohľad na obec",
+      "https://livecameras.gr:30443/live/gaval1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-dika1",
+      "Dikastro – horská obec",
+      "https://livecameras.gr:30443/live/dika1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-zeri1",
+      "Zeriki – horská panoráma",
+      "https://livecameras.gr:30443/live/zeri1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-kala2",
+      "Kalamata – panoráma mesta",
+      "https://livecameras.gr:30443/live/kala2/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:livecameras-pram1",
+      "Pramanta – obec a pohorie Tzoumerka",
+      "https://livecameras.gr:30443/live/pram1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:pt:meo-esposende-farol",
+      "Esposende – ústie rieky Cávado a pobrežie",
+      "https://video-auth1.iol.pt/beachcam/bcfarolesposende/playlist.m3u8",
+      {
+        "country": "Portugalsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "MEO Beachcam / Câmara Municipal de Esposende"
+      }
+    ],
+    [
+      "cam:warder:vn:c2sky-kite",
+      "Mũi Né – pláž pri C2SKY Kite Center",
+      "https://cam2.178-104-233-208.sslip.io/kite/index.m3u8",
+      {
+        "country": "Vietnam",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "C2SKY"
+      }
+    ],
+    [
+      "cam:warder:vn:c2sky-wing",
+      "Mũi Né – pláž pri C2SKY Wingfoil Center",
+      "https://cam2.178-104-233-208.sslip.io/wing/index.m3u8",
+      {
+        "country": "Vietnam",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "C2SKY"
+      }
+    ],
+    [
+      "cam:warder:gr:parn1",
+      "Acharnes – panoráma hôr",
+      "https://livecameras.gr:30443/live/parn1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:dros2",
+      "Drosia (Attika) – panoráma obce",
+      "https://livecameras.gr:30443/live/dros2/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:thiv1",
+      "Thiva – panoráma mesta",
+      "https://livecameras.gr:30443/live/thiv1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:koro1",
+      "Koromilia (Messénia) – horská obec",
+      "https://livecameras.gr:30443/live/koro1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:mavr1",
+      "Mavroudi – údolie pri Igoumenitse",
+      "https://livecameras.gr:30443/live/mavr1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:trip1",
+      "Tripoli (Arkádia) – panoráma mesta",
+      "https://livecameras.gr:30443/live/trip1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Mestá",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:gr:fyli1",
+      "Fyli – horská panoráma",
+      "https://livecameras.gr:30443/live/fyli1/playlist.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Hory",
+        "provider": "LiveCameras.gr"
+      }
+    ],
+    [
+      "cam:warder:au:brunswick",
+      "Brunswick Heads – pobrežie a vlnolam",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/brunswickheadscamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:coffs-harbour-2",
+      "Coffs Harbour – prístav a lodná rampa",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/coffspolecamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:cudgen",
+      "Cudgen – ústie rieky a pobrežie",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/cudgencamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:evans-head",
+      "Evans Head – pláž a ústie rieky",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/evansheadcamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:yamba",
+      "Iluka / Yamba – pobrežie",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/ilukacamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:nambucca-heads",
+      "Nambucca Heads – pobrežie a vlny",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/nambuccacamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:port-macquarie",
+      "Port Macquarie – pobrežná panoráma",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/portmacquariecamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:south-west-rocks-and-macleay-river-1",
+      "South West Rocks – pobrežie",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/sthwestrockscamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:south-west-rocks-and-macleay-river-2",
+      "Macleay River – ústie rieky",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/sthwestrockspolecamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:tweed-heads",
+      "Tweed Heads – pobrežie",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/tweedriverbarcamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:tweed-heads-entrance",
+      "Tweed Heads – vjazd do prístavu",
+      "https://streaming-au.coastalcoms.com/cw/tweedriverstaticcamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:shoal-bay-port-stephens",
+      "Shoal Bay (Port Stephens) – záliv",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/shoalbaycamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:au:moruya",
+      "Moruya – ústie rieky",
+      "https://d1nm4r8e5x1rwd.cloudfront.net/cw/moruyacamera.stream/playlist.m3u8",
+      {
+        "country": "Austrália",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Transport for NSW"
+      }
+    ],
+    [
+      "cam:warder:es:sada-beach",
+      "Sada – pláž a záliv",
+      "https://cam.morando.es/hikvision/stream.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Morando"
+      }
+    ],
+    [
+      "cam:warder:es:sada-marina",
+      "Sada – promenáda a marina",
+      "https://cam.morando.es/reolink/stream.m3u8",
+      {
+        "country": "Španielsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Morando"
+      }
+    ],
+    [
+      "cam:warder:pt:sagres-mareta",
+      "Sagres – pláž Mareta",
+      "https://camsecure.co/HLS/sagressholidays.m3u8",
+      {
+        "country": "Portugalsko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Mareta View / Camsecure"
+      }
+    ],
+    [
+      "cam:warder:it:capo-testa-santa-teresa-gallura",
+      "Sardínia – Capo Testa, Santa Teresa Gallura",
+      "https://cdn-006.whatsupcams.com/hls/it_santateresa03.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:torre-dei-corsari",
+      "Sardínia – pláž Torre dei Corsari",
+      "https://cdn-008.whatsupcams.com/hls/it_arbus01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:porto-taverna",
+      "Sardínia – pláž Porto Taverna",
+      "https://cdn-006.whatsupcams.com/hls/it_loiri01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:porto-pollo-le-dune",
+      "Sardínia – Porto Pollo, Le Dune",
+      "https://cdn-006.whatsupcams.com/hls/it_palau02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:piscina-rei-capo-ferrato",
+      "Sardínia – pláž Piscina Rei",
+      "https://cdn-007.whatsupcams.com/hls/it_muravera02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:punta-trettu",
+      "Sardínia – Punta Trettu, lagúna",
+      "https://cdn-007.whatsupcams.com/hls/it_sangiovannisuergiu01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:san-pasquale-culuccia",
+      "Sardínia – San Pasquale, Culuccia",
+      "https://cdn-005.whatsupcams.com/hls/it_santateresa01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:la-liccia-rena-majori",
+      "Sardínia – pláž La Liccia, Rena Majori",
+      "https://cdn-005.whatsupcams.com/hls/it_santateresa02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:san-giovanni-di-sinis",
+      "Sardínia – San Giovanni di Sinis",
+      "https://cdn-006.whatsupcams.com/hls/it_oristano01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:museddu-ogliastra-cardedu",
+      "Sardínia – pláž Museddu, Cardedu",
+      "https://cdn-007.whatsupcams.com/hls/it_cardedu01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:gr:kalamaki",
+      "Kréta – pláž Kalamaki",
+      "https://trx.ntls.gr/kalamaki2/stream.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "NTLS"
+      }
+    ],
+    [
+      "cam:warder:gr:lentas",
+      "Kréta – pláž Lentas",
+      "https://trx.ntls.gr/lentas/stream.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "NTLS"
+      }
+    ],
+    [
+      "cam:warder:gr:limnos-dafni",
+      "Limnos – Dafni, panoráma obce",
+      "https://mediacp.alphastream.eu/dafni/index.fmp4.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "LimnosLive / MeteoLive"
+      }
+    ],
+    [
+      "cam:warder:gr:pefkos",
+      "Rodos – hlavná pláž Pefkos",
+      "https://s153.ipcamlive.com/streams/99qnzhef0ohwq4sal/stream.m3u8",
+      {
+        "country": "Grécko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "WebcamGreece"
+      }
+    ],
+    [
+      "cam:warder:it:cala-sabina-golfo-aranci",
+      "Sardínia – Cala Sabina, Golfo Aranci",
+      "https://cdn-005.whatsupcams.com/hls/it_golfoaranci02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:windsurf-village-porto-pollo",
+      "Sardínia – Porto Pollo – Windsurf Village",
+      "https://cdn-008.whatsupcams.com/hls/it_palau14.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:spiaggia-bianca-golfo-aranci",
+      "Sardínia – Spiaggia Bianca, Golfo Aranci",
+      "https://cdn-007.whatsupcams.com/hls/it_golfoaranci03.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:poetto-quinta-fermata",
+      "Sardínia – Cagliari – pláž Poetto, Quinta Fermata",
+      "https://cdn-007.whatsupcams.com/hls/it_cagliari02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:la-rena-bianca-santa-teresa-gallura",
+      "Sardínia – Santa Teresa Gallura – pláž Rena Bianca",
+      "https://cdn-007.whatsupcams.com/hls/it_santateresa05.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:la-stalla-mugoni-alghero",
+      "Sardínia – Alghero – pláž La Stalla, Mugoni",
+      "https://cdn-006.whatsupcams.com/hls/it_alghero03.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:la-sciumara-palau",
+      "Sardínia – Palau – záliv La Sciumara",
+      "https://cdn-002.whatsupcams.com/hls/it_palau10.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:cala-sassari-golfo-aranci",
+      "Sardínia – Cala Sassari, Golfo Aranci",
+      "https://cdn-005.whatsupcams.com/hls/it_golfoaranci01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:cala-gavetta-la-maddalena",
+      "Sardínia – La Maddalena – prístav Cala Gavetta",
+      "https://cdn-007.whatsupcams.com/hls/it_lamaddalena03.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Prístavy",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:punta-saline-olbia",
+      "Sardínia – Olbia – pláž Le Saline",
+      "https://cdn-005.whatsupcams.com/hls/it_olbia02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:sarchittu",
+      "Sardínia – S’Archittu – pobrežie",
+      "https://cdn-005.whatsupcams.com/hls/it_cuglieri01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:is-arutas-cabras",
+      "Sardínia – Cabras – pláž Is Arutas",
+      "https://cdn-005.whatsupcams.com/hls/it_oristano04.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:terza-spiaggia-golfo-aranci",
+      "Sardínia – Golfo Aranci – Terza Spiaggia",
+      "https://cdn-008.whatsupcams.com/hls/it_golfoaranci04.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:cala-sinzias-castidias",
+      "Sardínia – Castiadas – pláž Cala Sinzias",
+      "https://cdn-007.whatsupcams.com/hls/it_castidias01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:by:silichi-3",
+      "Siliči – zjazdovka č. 3",
+      null,
+      {
+        "country": "Bielorusko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Siliči / Ivideon",
+        "media_sources": [
+          [
+            "hls",
+            "https://openapi-alpha.ivideon.com/cameras/100-1b416b6c618cdeba7bb27681407c5f7c:720896/live_stream?op=GET&access_token=public&format=hls"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:by:silichi-skolsky",
+      "Siliči – cvičný svah",
+      null,
+      {
+        "country": "Bielorusko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Siliči / Ivideon",
+        "media_sources": [
+          [
+            "hls",
+            "https://openapi-alpha.ivideon.com/cameras/100-1b416b6c618cdeba7bb27681407c5f7c:458752/live_stream?op=GET&access_token=public&format=hls"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:by:silichi-main",
+      "Siliči – lyžiarsky svah a vleky",
+      null,
+      {
+        "country": "Bielorusko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Lyžovanie",
+        "provider": "Siliči / Ivideon",
+        "media_sources": [
+          [
+            "hls",
+            "https://openapi-alpha.ivideon.com/cameras/100-1b416b6c618cdeba7bb27681407c5f7c:131072/live_stream?op=GET&access_token=public&format=hls"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:by:silichi-ice-rink",
+      "Siliči – kryté klzisko",
+      null,
+      {
+        "country": "Bielorusko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Šport",
+        "provider": "Siliči / Ivideon",
+        "media_sources": [
+          [
+            "hls",
+            "https://openapi-alpha.ivideon.com/cameras/100-1b416b6c618cdeba7bb27681407c5f7c:589824/live_stream?op=GET&access_token=public&format=hls"
+          ]
+        ]
+      }
+    ],
+    [
+      "cam:warder:it:la-marinedda-isola-rossa",
+      "Sardínia – La Marinedda, Isola Rossa",
+      "https://cdn-005.whatsupcams.com/hls/it_agultu01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:putzu-idu-capo-mannu",
+      "Sardínia – Putzu Idu – Capo Mannu",
+      "https://cdn-006.whatsupcams.com/hls/it_oristano05.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:isola-rossa",
+      "Sardínia – Isola Rossa – pláž",
+      "https://cdn-005.whatsupcams.com/hls/it_agultu02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:golfo-di-olbia",
+      "Sardínia – Olbia – záliv",
+      "https://cdn-005.whatsupcams.com/hls/it_olbia05.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:cala-pischina",
+      "Sardínia – Aglientu – Cala Pischina",
+      "https://cdn-006.whatsupcams.com/hls/it_aglientu03.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:windsurf-club-cagliari",
+      "Sardínia – Cagliari – Windsurf Club",
+      "https://cdn-008.whatsupcams.com/hls/it_cagliari03.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:ezzi-mannu-stintino",
+      "Sardínia – Stintino – pláž Ezzi Mannu",
+      "https://cdn-005.whatsupcams.com/hls/it_stintino02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:bosa-marina",
+      "Sardínia – Bosa Marina – pláž",
+      "https://cdn-002.whatsupcams.com/hls/it_bosa01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:maragnani-valledoria",
+      "Sardínia – Valledoria – pláž Maragnani",
+      "https://cdn-006.whatsupcams.com/hls/it_valledoria01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:monte-moro-costa-smeralda",
+      "Sardínia – Costa Smeralda – panoráma Monte Moro",
+      "https://cdn-006.whatsupcams.com/hls/it_arzachena03.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:sa-barra-sant-antioco",
+      "Sardínia – Sant’Antioco – Sa Barra",
+      "https://cdn-006.whatsupcams.com/hls/it_santantioco01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:santa-teresa-gallura",
+      "Sardínia – Santa Teresa Gallura – panoráma pobrežia",
+      "https://cdn-006.whatsupcams.com/hls/it_santateresa04.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:sarchitteddu-sarena-scoada",
+      "Sardínia – S’Architteddu – S’Arena Scoada",
+      "https://cdn-006.whatsupcams.com/hls/it_oristano02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:platamona-terzo-pettine-sassari",
+      "Sardínia – Sassari – pláž Platamona, Terzo Pettine",
+      "https://cdn-007.whatsupcams.com/hls/it_sassari04.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:torre-grande-oristano",
+      "Sardínia – Oristano – pláž Torre Grande",
+      "https://cdn-006.whatsupcams.com/hls/it_oristano03.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:la-conia-golfo-di-arzachena",
+      "Sardínia – Cannigione – pláž La Conia",
+      "https://cdn-006.whatsupcams.com/hls/it_arzachena06.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:marina-di-orosei",
+      "Sardínia – Marina di Orosei – pláž",
+      "https://cdn-006.whatsupcams.com/hls/it_orosei01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:ponte-caprera-la-maddalena",
+      "Sardínia – La Maddalena – most na Capreru",
+      "https://cdn-005.whatsupcams.com/hls/it_lamaddalena01.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Príroda",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:porto-pollo-redbull",
+      "Sardínia – Porto Pollo – Red Bull Qualifier",
+      "https://cdn-005.whatsupcams.com/hls/it_palau12.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:it:spiaggia-san-pietro-mare-valledoria",
+      "Sardínia – Valledoria – pláž San Pietro a Mare",
+      "https://cdn-005.whatsupcams.com/hls/it_valledoria02.m3u8",
+      {
+        "country": "Taliansko",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pláže",
+        "provider": "Panoramicams / WhatsUpCams"
+      }
+    ],
+    [
+      "cam:warder:hn:roatan-caribe-tesoro-pool",
+      "Roatán – Caribe Tesoro, panoráma mora a bazéna",
+      "https://s178.ipcamlive.com/streams/b2aiooqxdk4zefrey/stream.m3u8",
+      {
+        "country": "Honduras",
+        "camera": true,
+        "badge": "CAM",
+        "category": "Pobrežie",
+        "provider": "Caribe Tesoro"
+      }
+    ]
+  ]
+}

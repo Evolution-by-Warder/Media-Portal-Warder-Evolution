@@ -1,0 +1,62 @@
+"""CNN Prima NEWS standalone live playback through its public player API."""
+import json
+import re
+from time import time
+from urllib.parse import urlsplit, urlunsplit
+
+from .preview_hls import PublicFetch
+
+PAGE = "https://cnn.iprima.cz/vysilani"
+STATION = "web:cnn-prima-news"
+API = "https://api.play-backend.iprima.cz/api/v1//products/id-p650443/play"
+CDN = "prima-ott-live-sec.ssl.cdn.cra.cz"
+_PATH = re.compile(r"/[A-Za-z0-9_=-]{12,128},([0-9]{10})/channels/prima_cnn/playlist-live_(?:lq|hq|hd)\.m3u8")
+LIMIT = 128 * 1024
+
+
+def is_prima_live(row):
+    return bool(row and row[0] == STATION and row[3].get("web_page") == PAGE)
+
+
+def source_url(body, now=None):
+    if len(body) > LIMIT:
+        raise ValueError("Oversized Prima response")
+    data = json.loads(body)
+    sources = data.get("streamInfos") if isinstance(data, dict) else None
+    if not isinstance(sources, list):
+        raise ValueError("No Prima streams")
+    for item in sources:
+        if not isinstance(item, dict) or item.get("type") != "HLS":
+            continue
+        if item.get("drmProtectionType") not in (None, "AES"):
+            continue
+        href = item.get("url")
+        if not isinstance(href, str) or not href.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in href):
+            continue
+        u = urlsplit(href)
+        match = _PATH.fullmatch(u.path)
+        if (u.scheme in ("https", "http") and u.netloc == CDN and not u.query and not u.fragment
+                and match and int(match[1]) > (time() if now is None else now)):
+            return urlunsplit(("https", CDN, u.path, "", ""))
+    raise ValueError("No current supported Prima HLS source")
+
+
+def resolve_stream(stop, fetch=None, now=None, *, allow_finite=False):
+    request = fetch or PublicFetch(host_allowed=lambda h: h in {urlsplit(API).hostname, CDN})
+    if stop.is_set():
+        raise InterruptedError()
+    effective, api = request(API, LIMIT, stop)
+    if effective != API:
+        raise ValueError("Unexpected Prima API address")
+    url = source_url(api, now)
+    if stop.is_set():
+        raise InterruptedError()
+    effective, raw = request(url, LIMIT, stop)
+    manifest = raw.decode("utf-8-sig").splitlines()
+    if (effective != url or not manifest or manifest[0].strip() != "#EXTM3U"
+            or not any(x.startswith(("#EXT-X-STREAM-INF:", "#EXTINF:")) for x in manifest)
+            or (not allow_finite and any(x.startswith("#EXT-X-ENDLIST") for x in manifest))):
+        raise ValueError("Prima did not return a live playlist")
+    if stop.is_set():
+        raise InterruptedError()
+    return url

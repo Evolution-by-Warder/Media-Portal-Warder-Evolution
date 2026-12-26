@@ -1,0 +1,236 @@
+"""Private clear-HLS loopback relay, experimental and provider-supplied media only.
+Manifest and segment URLs are opaque local routes. IPTV may follow provider-directed
+HTTPS CDN links with public-address pinning. No external listener, DRM, or general proxy.
+"""
+import http.client,re,secrets,ssl,threading,socket,ipaddress
+from time import monotonic
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import urljoin,urlsplit
+from .private_relay import RelayError,_source,_Server
+
+MAX_MANIFEST=256*1024
+MAX_ROUTES=1024
+MAX_URI=4096
+MAX_REDIRECTS=4
+_REDIRECTS=(301,302,303,307,308)
+_URI_ATTR=re.compile(r'(?<![A-Z0-9_-])URI="([^"\r\n]+)"')
+_URI_TAGS=("#EXT-X-MAP:", "#EXT-X-MEDIA:", "#EXT-X-I-FRAME-STREAM-INF:", "#EXT-X-PART:", "#EXT-X-PRELOAD-HINT:", "#EXT-X-RENDITION-REPORT:")
+_MANIFEST_MIME=("application/vnd.apple.mpegurl","application/x-mpegurl","audio/mpegurl","audio/x-mpegurl")
+
+
+def _public_ip(value):
+    try:
+        ip=ipaddress.ip_address(value)
+        if isinstance(ip,ipaddress.IPv6Address) and ip.ipv4_mapped:ip=ip.ipv4_mapped
+        return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_private)
+    except ValueError:return False
+
+def _public_connect(address,timeout=socket._GLOBAL_DEFAULT_TIMEOUT,source_address=None):
+    """Resolve once, reject private/mixed results, then connect to checked sockaddr.
+    HTTPSConnection still performs SNI and certificate checking for original host.
+    """
+    host,port=address
+    if not isinstance(port,int) or not 1<=port<=65535:raise RelayError("Neplatný HTTPS port")
+    records=socket.getaddrinfo(host,port,type=socket.SOCK_STREAM,proto=socket.IPPROTO_TCP)
+    if not records or any(not _public_ip(a[4][0]) for a in records):raise RelayError("Neoverená CDN adresa")
+    deadline=monotonic()+float(timeout);last=None
+    for family,kind,proto,_,addr in records:
+        remaining=deadline-monotonic()
+        if remaining<=0:break
+        sock=socket.socket(family,kind,proto)
+        try:
+            sock.settimeout(remaining)
+            if source_address:sock.bind(source_address)
+            sock.connect(addr);return sock
+        except OSError as exc:last=exc;sock.close()
+    raise OSError("CDN spojenie sa nepodarilo") from None
+
+class PrivateHLSRelay:
+    def __init__(self,url,*,ca_file=None,timeout=8,allow_cdn=False):
+        parsed=_source(url)
+        self._origin=(parsed.scheme,parsed.hostname,parsed.port or 443);self._allow_cdn=bool(allow_cdn)
+        self._context=ssl.create_default_context(cafile=ca_file)
+        self._context.minimum_version=ssl.TLSVersion.TLSv1_2
+        self._timeout=max(1,min(30,float(timeout)))
+        self._token=secrets.token_urlsafe(24)
+        self._closed=threading.Event()
+        self._slot=threading.BoundedSemaphore(4);self._lock=threading.Lock()
+        self._route=OrderedDict();self._reverse={};self._connections=set();self.last_http_status=None;self.media_bytes=0
+        self._main=secrets.token_urlsafe(18);self._route[self._main]=(url,True);self._reverse[(url,True)]=self._main
+        owner=self
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version="HTTP/1.0"
+            def log_message(self,*a):pass
+            def log_error(self,*a):pass
+            def do_GET(self):owner._handle(self,"GET")
+            def do_HEAD(self):owner._handle(self,"HEAD")
+            def do_POST(self):self.send_error(405)
+        self._server=_Server(("127.0.0.1",0),Handler)
+        self._thread=threading.Thread(target=self._server.serve_forever,daemon=True,kwargs={"poll_interval":.1})
+        self._thread.start()
+
+    @property
+    def address(self):
+        if self._closed.is_set():raise RelayError("Prehrávacia relácia skončila")
+        return "http://127.0.0.1:%s/%s/%s.m3u8"%(self._server.server_address[1],self._token,self._main)
+
+    def __repr__(self):return "<PrivateHLSRelay active=%s>"%(not self._closed.is_set())
+    def _checked(self,url):
+        p=_source(url)
+        if (p.scheme,p.hostname,p.port or 443)!=self._origin:
+            if not self._allow_cdn:
+                raise RelayError("HLS vyžaduje iný neoverený server")
+            # Refuse literal local addresses immediately; DNS pinning is performed
+            # when the exact provider-directed URI is actually requested.
+            try:ipaddress.ip_address(p.hostname)
+            except ValueError:pass
+            else:
+                if not _public_ip(p.hostname):raise RelayError("Neoverená CDN adresa")
+        return p
+    def _close_upstream(self,c):
+        if c is None:return
+        try:c.close()
+        except OSError:pass
+        with self._lock:self._connections.discard(c)
+    def _fetch(self,url,method,headers):
+        for hop in range(MAX_REDIRECTS+1):
+            p=self._checked(url)
+            c=http.client.HTTPSConnection(p.hostname,p.port or 443,timeout=self._timeout,context=self._context)
+            if (p.scheme,p.hostname,p.port or 443)!=self._origin:
+                c._create_connection=_public_connect
+            with self._lock:
+                if self._closed.is_set():raise RelayError("Relácia skončila")
+                self._connections.add(c)
+            try:
+                # The only headers carried across origins are nonsecret transport
+                # headers. Query/path are exactly those returned by the provider.
+                c.request(method,p.path+("?" + p.query if p.query else ""),headers=headers)
+                r=c.getresponse();self.last_http_status=r.status
+                if r.status not in _REDIRECTS or not self._allow_cdn:return c,r,url
+                location=r.getheader("Location")
+                if not location or len(location)>8192 or hop==MAX_REDIRECTS:raise RelayError("Neplatné HLS presmerovanie")
+                destination=urljoin(url,location)
+                self._checked(destination)
+                if destination==url:raise RelayError("Cyklické HLS presmerovanie")
+                url=destination
+            except Exception:
+                self._close_upstream(c);raise
+            self._close_upstream(c)
+        raise RelayError("Príliš veľa HLS presmerovaní")
+    def _local(self,base,uri,manifest=False):
+        if len(uri)>MAX_URI or "$" in uri:raise RelayError("Nepodporovaný HLS odkaz")
+        url=urljoin(base,uri)
+        p=self._checked(url)
+        manifest=bool(manifest or p.path.lower().endswith(".m3u8"))
+        with self._lock:
+            key=(url,manifest);route=self._reverse.get(key)
+            if route:
+                self._route.move_to_end(route)
+            else:
+                route=secrets.token_urlsafe(18);self._route[route]=key;self._reverse[key]=route
+                while len(self._route)>MAX_ROUTES:
+                    r,k=self._route.popitem(last=False)
+                    if r==self._main:
+                        self._route[r]=k;continue
+                    self._reverse.pop(k,None)
+        suffix=p.path.rsplit("/",1)[-1].rsplit(".",1)[-1].lower()
+        if suffix not in ("ts","m4s","mp4","aac","mp3","webm","m4a","mov","vtt"):suffix="ts"
+        return "/"+self._token+"/"+route+(".m3u8" if manifest else "."+suffix)
+
+    def rewrite(self,raw,base):
+        if len(raw)>MAX_MANIFEST:raise RelayError("HLS zoznam je príliš veľký")
+        try:text=raw.decode("utf-8-sig")
+        except UnicodeError:raise RelayError("Neplatný HLS zoznam") from None
+        lines=text.splitlines()
+        if not lines or lines[0].strip()!="#EXTM3U":raise RelayError("Neplatný HLS zoznam")
+        result=[];next_manifest=False
+        for line in lines:
+            line=line.strip()
+            if not line:continue
+            if line.startswith(("#EXT-X-KEY:","#EXT-X-SESSION-KEY:")):
+                if not re.fullmatch(r"#EXT-X-KEY:METHOD=NONE",line):
+                    raise RelayError("Chránený HLS nie je podporovaný")
+                result.append(line);continue
+            if line.startswith(("#EXT-X-DEFINE:","#EXT-X-CONTENT-STEERING:","#EXT-X-SESSION-DATA:")):
+                raise RelayError("Nepodporovaná vlastnosť HLS")
+            if line.startswith("#EXT-X-STREAM-INF:"):
+                next_manifest=True
+            if line.startswith("#"):
+                if "URI=" in line:
+                    if not line.startswith(_URI_TAGS):raise RelayError("Nepodporovaný HLS atribút")
+                    manifest=line.startswith(("#EXT-X-MEDIA:","#EXT-X-I-FRAME-STREAM-INF:","#EXT-X-RENDITION-REPORT:"))
+                    rewritten,n=_URI_ATTR.subn(lambda m:'URI="'+self._local(base,m.group(1),manifest)+'"',line)
+                    if n!=1:raise RelayError("Neplatný HLS atribút")
+                    line=rewritten
+                # Avoid exposing unexpected raw addresses in tags/comments.
+                if re.search(r"https?://",line,re.I):raise RelayError("Neplatný HLS atribút")
+                if not line.startswith("#EXT"):continue
+                result.append(line)
+            else:
+                result.append(self._local(base,line,next_manifest));next_manifest=False
+        return ("\n".join(result)+"\n").encode()
+
+    def _fail(self,h,code):
+        try:h.send_error(code)
+        except (BrokenPipeError,ConnectionError,OSError):pass
+
+    def _handle(self,h,method):
+        m=re.fullmatch(r"/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)\.(?:m3u8|ts|m4s|mp4|aac|mp3|webm|m4a|mov|vtt)",h.path)
+        if not m or self._closed.is_set() or not secrets.compare_digest(m.group(1),self._token):
+            self._fail(h,404);return
+        with self._lock:
+            item=self._route.get(m.group(2))
+            if item:self._route.move_to_end(m.group(2))
+        if not item:self._fail(h,404);return
+        url,is_manifest=item
+        if not self._slot.acquire(blocking=False):self._fail(h,503);return
+        c=None;sent=False
+        try:
+            requested=h.headers.get("Range")
+            if is_manifest and requested=="bytes=0-":requested=None
+            if requested and (is_manifest or not re.fullmatch(r"bytes=(?:\d+-\d*|-\d+)",requested)):
+                self._fail(h,416);return
+            headers={"Accept":"*/*","User-Agent":"Warder-IPTV","Connection":"close"}
+            if requested:headers["Range"]=requested
+            c,r,url=self._fetch(url,"GET" if is_manifest else method,headers)
+            if r.status not in (200,206):
+                self._fail(h,502 if r.status!=416 else 416);return
+            typ=r.getheader("Content-Type","").split(";",1)[0].strip().lower()
+            if is_manifest or typ in _MANIFEST_MIME:
+                data=self.rewrite(r.read(MAX_MANIFEST+1),url)
+                h.send_response(200);h.send_header("Content-Type","application/vnd.apple.mpegurl");h.send_header("Content-Length",str(len(data)));h.send_header("Cache-Control","no-store");h.end_headers();sent=True
+                if method!="HEAD":h.wfile.write(data)
+                return
+            if not (typ.startswith(("video/","audio/")) or typ in ("application/octet-stream","application/mp4")):
+                self._fail(h,415);return
+            length=r.getheader("Content-Length");cr=r.getheader("Content-Range")
+            if length and not re.fullmatch(r"[0-9]{1,16}",length):self._fail(h,502);return
+            if r.status==206 and (not cr or not re.fullmatch(r"bytes [0-9]+-[0-9]+/(?:[0-9]+|\*)",cr)):
+                self._fail(h,502);return
+            h.send_response(r.status);h.send_header("Content-Type",typ)
+            if length:h.send_header("Content-Length",length)
+            if cr:h.send_header("Content-Range",cr)
+            h.send_header("Cache-Control","no-store");h.end_headers();sent=True
+            if method=="HEAD":return
+            while not self._closed.is_set():
+                chunk=r.read1(128*1024)
+                if not chunk:break
+                h.wfile.write(chunk);self.media_bytes+=len(chunk)
+        except (http.client.HTTPException,OSError,ssl.SSLError,ValueError,RelayError):
+            if not sent:self._fail(h,502)
+        finally:
+            self._close_upstream(c)
+            self._slot.release()
+
+    def close(self):
+        if self._closed.is_set():return
+        self._closed.set();self._server.shutdown();self._server.server_close()
+        with self._lock:
+            for c in self._connections:
+                try:c.close()
+                except OSError:pass
+            self._route.clear();self._reverse.clear()
+        self._thread.join(timeout=2);self._token=""
+    def __enter__(self):return self
+    def __exit__(self,*args):self.close()

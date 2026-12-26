@@ -1,0 +1,245 @@
+"""Public HLS-to-TS discovery for native secondary-decoder previews."""
+import http.client
+from ipaddress import ip_address
+import re
+import socket
+import ssl
+from time import monotonic
+from urllib.parse import urljoin,urlsplit
+
+def checked_url(text, *, media=False, http=False):
+    if (not isinstance(text,str) or not text.isascii() or not 1<=len(text)<=3072
+            or any(ord(c)<=32 or ord(c)==127 for c in text) or "\\" in text):
+        raise ValueError("invalid URL")
+    p=urlsplit(text)
+    port=p.port
+    if (p.scheme not in (("https","http") if http else ("https",))
+            or not p.hostname or p.netloc not in (p.hostname,p.hostname+":"+str(port))
+            or p.fragment or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}",p.hostname)):
+        raise ValueError("public media URL required")
+    if p.hostname.endswith((".local",".internal",".localhost",".home.arpa")):
+        raise ValueError("local host")
+    if not media and port not in (None,443):
+        raise ValueError("public HTTPS required")
+    if media and port is not None and not (
+            port in (443,444,446) if p.scheme=="https" and port<1024
+            else port==80 or 1024<=port<=65535):
+        raise ValueError("invalid media port")
+    return p
+
+
+def public_addresses(host, lookup=socket.getaddrinfo, *, port=443):
+    result=[]
+    for family,kind,proto,_,addr in lookup(host,port,type=socket.SOCK_STREAM):
+        ip=ip_address(addr[0])
+        if family not in (socket.AF_INET,socket.AF_INET6) or not ip.is_global or ip.is_multicast or getattr(ip,'ipv4_mapped',None):
+            raise ValueError("nonpublic HLS destination")
+        if (family,kind,proto,addr) not in result:
+            result.append((family,kind,proto,addr))
+    if not result:
+        raise ValueError("no public address")
+    return result[:4]
+
+
+class PublicHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, addresses, context, port=443, *, deadline=None):
+        super().__init__(host,port,timeout=3.0,context=context)
+        self.addresses=addresses
+        self.deadline=deadline
+
+    def connection_timeout(self):
+        if self.deadline is None:
+            return self.timeout
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("public HTTPS deadline")
+        return min(self.timeout, remaining)
+
+    def connect(self):
+        for family,kind,proto,addr in self.addresses:
+            raw=socket.socket(family,kind,proto)
+            try:
+                raw.settimeout(self.connection_timeout())
+                raw.connect(addr)
+                if self.deadline is not None:
+                    raw.settimeout(self.connection_timeout())
+                self.sock=self._context.wrap_socket(raw,server_hostname=self.host)
+                return
+            except (OSError,ValueError) as exc:
+                raw.close()
+                if self.deadline is not None and isinstance(exc, ssl.SSLError):
+                    raise
+        if self.deadline is not None:
+            raise ConnectionError("public HTTPS connection failed")
+        raise OSError("preview HTTPS connection failed")
+
+
+class PublicFetch:
+    def __init__(self, host_allowed=None, *, media_ports=False, budget=None, redirects=True,url_allowed=None,accept=None):
+        self.host_allowed=host_allowed
+        self.media_ports=media_ports
+        self.addresses={}
+        self.context=None
+        self.budget=budget
+        self.redirects=redirects;self.url_allowed=url_allowed;self.accept=accept
+
+    def __call__(self,url,limit,stop):
+        if self.context is None:
+            self.context=ssl.create_default_context()
+        deadline=monotonic()+(10 if self.budget is None else self.budget)
+        for _ in range(3):
+            if stop.is_set():
+                raise InterruptedError()
+            if monotonic()>deadline:
+                raise InterruptedError() if self.budget is None else TimeoutError()
+            if self.url_allowed is not None and not self.url_allowed(url):raise ValueError('unexpected public artwork address')
+            p=checked_url(url,media=self.media_ports)
+            port=p.port or 443
+            key=(p.hostname,port)
+            if self.host_allowed is not None and not self.host_allowed(p.hostname):
+                raise ValueError("unexpected stream origin")
+            if key not in self.addresses:
+                if len(self.addresses)>=7:
+                    raise ValueError("too many stream origins")
+                self.addresses[key]=public_addresses(p.hostname,port=port)
+            options={} if self.budget is None else {"deadline":deadline}
+            conn=PublicHTTPS(p.hostname,self.addresses[key],self.context,port,**options)
+            try:
+                headers={"User-Agent":"Warder-Live-TV","Cache-Control":"no-cache","Connection":"close"}
+                if self.accept:headers["Accept"]=self.accept
+                conn.request("GET",(p.path or "/")+("?" + p.query if p.query else ""),headers=headers)
+                if self.budget is not None and conn.sock is not None:
+                    conn.sock.settimeout(conn.connection_timeout())
+                with conn.getresponse() as res:
+                    if res.status in (301,302,303,307,308) and self.redirects:
+                        dest=res.getheader("Location")
+                        if not dest:
+                            raise ValueError("missing redirect")
+                        url=urljoin(url,dest)
+                        continue
+                    if res.status!=200:
+                        raise ValueError("stream HTTP %d"%res.status)
+                    size=res.getheader("Content-Length")
+                    if size is not None and (not size.isdecimal() or int(size)>limit):
+                        raise ValueError("media too large")
+                    data=bytearray()
+                    while not stop.is_set() and monotonic()<deadline:
+                        chunk=res.read1(min(65536,limit+1-len(data)))
+                        if not chunk:
+                            return url,bytes(data)
+                        data.extend(chunk)
+                        if len(data)>limit:
+                            raise ValueError("media too large")
+                    if stop.is_set() or self.budget is None:
+                        raise InterruptedError()
+                    raise TimeoutError()
+            finally:
+                conn.close()
+        raise ValueError("too many HLS redirects")
+
+
+def lines_for(raw):
+    lines=[x.strip() for x in raw.decode("utf-8-sig").splitlines() if x.strip()]
+    if not lines or lines[0]!="#EXTM3U":
+        raise ValueError("not HLS")
+    return lines
+
+
+def resolve(uri,ref):
+    if (not ref or not ref.isascii() or len(ref)>3072 or "\\" in ref or
+            any(ord(c)<=32 or ord(c)==127 for c in ref)):
+        raise ValueError("bad HLS reference")
+    dest=urljoin(uri,ref)
+    checked_url(dest,media=True)
+    return dest
+
+
+def variants(uri,lines):
+    found=[]
+    for i,tag in enumerate(lines[:-1]):
+        if not tag.startswith("#EXT-X-STREAM-INF:") or lines[i+1].startswith("#"):
+            continue
+        bw=re.search(r"(?:^|[:,])BANDWIDTH=(\d+)",tag)
+        attrs=tag.partition(":")[2]
+        codecs=re.search(r'(?:^|,)CODECS="([^"]+)"',attrs)
+        if codecs and not any(x.strip().startswith(("avc1","avc3","mp2v")) for x in codecs[1].lower().split(",")):
+            continue
+        if bw and 0<int(bw[1])<=9000000:
+            try: url=resolve(uri,lines[i+1])
+            except ValueError: continue
+            # The secondary preview is silent: a video-only TS also works.
+            found.append((abs(1200000-int(bw[1])),url))
+    return list(dict.fromkeys(url for _,url in sorted(found)))[:3]
+
+
+def parse_media(uri, lines):
+    seq=0
+    target=None
+    seen_seq=False
+    segments=[]
+    pending=False
+    for line in lines[1:]:
+        tag=line.partition(":")[0]
+        if (tag in ("#EXT-X-MAP","#EXT-X-BYTERANGE","#EXT-X-STREAM-INF","#EXT-X-ENDLIST",
+                    "#EXT-X-GAP","#EXT-X-DEFINE","#EXT-X-SESSION-KEY")
+            or tag=="#EXT-X-KEY" and line!="#EXT-X-KEY:METHOD=NONE"):
+            raise ValueError("unsupported HLS preview")
+        if tag=="#EXT-X-MEDIA-SEQUENCE":
+            if seen_seq: raise ValueError("duplicate HLS sequence")
+            seq=int(line.partition(":")[2]);seen_seq=True
+        elif tag=="#EXT-X-TARGETDURATION":
+            if target is not None: raise ValueError("duplicate HLS duration")
+            target=int(line.partition(":")[2])
+        elif tag=="#EXTINF":
+            if pending: raise ValueError("missing HLS segment")
+            pending=True
+        elif tag=="#EXT-X-DISCONTINUITY":
+            if pending:raise ValueError("mid-segment discontinuity")
+        elif not line.startswith("#"):
+            if not pending or len(segments)>=4096:raise ValueError("invalid media URI")
+            segments.append(resolve(uri,line));pending=False
+    if pending or seq<0 or target is None or not 1<=target<=18 or not segments:
+        raise ValueError("invalid media playlist")
+    skip=max(0,len(segments)-24)
+    return seq+skip,target,segments[skip:]
+
+
+class AutomaticMedia:
+    def __init__(self, playlist, request=None):
+        checked_url(playlist,media=True)
+        self.entry=playlist
+        self.request=request or PublicFetch(media_ports=True)
+        self.current=None
+
+    def segment(self,url,limit,stop):
+        return self.request(url,limit,stop)[1]
+
+    def _checked_playlist(self,entry,stop):
+        effective,raw=self.request(entry,262144,stop)
+        return effective,lines_for(raw)
+
+    def media_data(self,uri,lines):
+        return parse_media(uri,lines)
+
+    def candidates(self,stop):
+        if self.current:
+            uri,lines=self._checked_playlist(self.current,stop)
+            yield self.current,self.media_data(uri,lines)
+            return
+        uri,lines=self._checked_playlist(self.entry,stop)
+        if any(s.startswith("#EXT-X-STREAM-INF:") for s in lines):
+            for url in variants(uri,lines):
+                try:
+                    effective,med=self._checked_playlist(url,stop)
+                    parsed=self.media_data(effective,med)
+                except (ValueError,OSError,http.client.HTTPException):
+                    if stop.is_set():return
+                    continue
+                yield url,parsed
+        else:
+            yield self.entry,self.media_data(uri,lines)
+
+    def playlist_data(self,stop):
+        for candidate,parsed in self.candidates(stop):
+            return parsed
+        raise ValueError("no compatible HLS rendition")

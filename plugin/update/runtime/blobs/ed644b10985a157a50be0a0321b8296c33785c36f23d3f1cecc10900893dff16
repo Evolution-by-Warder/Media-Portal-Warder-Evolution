@@ -1,0 +1,51 @@
+"""Explicit, incremental local-only music index; independent of Radio."""
+from pathlib import Path
+import json,os,tempfile
+from .local_media_metadata import read_tags
+class MusicIndex:
+    def __init__(self,root):
+        self.file=Path(root)/'music-index.json';self.roots=[];self.tracks={}
+        try:
+            data=json.loads(self.file.read_text(encoding='utf-8'))
+            self.roots=[str(p) for p in data.get('roots',[]) if isinstance(p,str) and Path(p).is_absolute()]
+            self.tracks={p:v for p,v in data.get('tracks',{}).items() if isinstance(p,str) and Path(p).is_absolute() and isinstance(v,dict)}
+        except (OSError,ValueError,TypeError,AttributeError):pass
+    def save(self,roots,tracks):
+        fd,name=tempfile.mkstemp(prefix='.music-',dir=self.file.parent)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump({'roots':roots,'tracks':tracks},f,ensure_ascii=False,separators=(',',':'));f.flush();os.fsync(f.fileno())
+            os.replace(name,self.file);self.roots=roots;self.tracks=tracks
+        finally:
+            try:os.unlink(name)
+            except FileNotFoundError:pass
+    def scan(self,root,stop):
+        from .local_media import kind,check
+        root=Path(root)
+        if not root.is_absolute() or root==Path('/') or not root.is_dir():raise ValueError('Select a music directory')
+        def below(p):return Path(p)==root or root in Path(p).parents
+        # A temporarily unavailable mount is never erased from the cache.
+        if not root.exists():raise OSError()
+        next_tracks={k:v for k,v in self.tracks.items() if not below(k)}
+        errors=[]
+        for directory,dirs,files in os.walk(root,followlinks=False,onerror=errors.append):
+            check(stop)
+            for name in files:
+                check(stop);p=Path(directory)/name
+                if kind(p)!='audio':continue
+                try:
+                    if not p.is_file():continue
+                    st=p.stat();signature=[st.st_size,st.st_mtime_ns];old=self.tracks.get(str(p))
+                    if old and old.get('signature')==signature:next_tracks[str(p)]=old;continue
+                    tags,_=read_tags(p);next_tracks[str(p)]={'signature':signature,'tags':tags}
+                except OSError:continue
+        check(stop)
+        if errors:raise OSError('Music index scan incomplete')
+        roots=list(dict.fromkeys([*self.roots,str(root)]));self.save(roots,next_tracks)
+        return len(next_tracks)
+    def refresh(self,stop):
+        for root in tuple(self.roots):
+            if Path(root).is_dir():self.scan(root,stop)
+        return len(self.tracks)
+    def remove(self,p):
+        tracks=dict(self.tracks)
+        if str(p) in tracks:tracks.pop(str(p));self.save(self.roots,tracks)

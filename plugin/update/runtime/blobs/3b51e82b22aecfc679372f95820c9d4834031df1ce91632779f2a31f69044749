@@ -1,0 +1,51 @@
+"""Private subprocess entry. Never accept fixture options in production."""
+import importlib
+import importlib.machinery
+import types
+import json
+from pathlib import Path
+import signal
+import shutil
+import sys
+from supervisor import mounted_directory, Request, validate_request
+
+def load_parity(folder):
+    """The signed runtime lives in a directory literally named 'code'.
+    Register its own namespace, just as the real GUI bootstrap does. Python's
+    standard-library code.py must never win the child-process import.
+    """
+    alias='_warder_radio_recording_runtime'
+    pkg=types.ModuleType(alias);pkg.__package__=alias;pkg.__path__=[str(folder)]
+    pkg.__spec__=importlib.machinery.ModuleSpec(alias,loader=None,is_package=True)
+    pkg.__spec__.submodule_search_locations=pkg.__path__
+    sys.modules[alias]=pkg
+    return importlib.import_module(alias+'.radio_parity.session')
+
+def main():
+    raw=sys.stdin.buffer.readline(32769)
+    if len(raw)>32768:return 2
+    try:
+        job=json.loads(raw)
+        req=Request(job['url'],job['station'],job['cover_dir'],job['charset'])
+        validate_request(req)
+        try:
+            if mounted_directory(job['root']) != job['directory']:return 22
+        except (OSError,ValueError):return 22
+        # Import the exact activated generation rather than Python's stdlib.
+        folder=Path(__file__).resolve().parent.parent
+        try:parity=load_parity(folder)
+        except (ImportError,AttributeError,OSError):return 21
+        native=parity.native_recording
+        signal.signal(signal.SIGTERM,native.stop_signal)
+        signal.signal(signal.SIGINT,native.stop_signal)
+        print('READY',flush=True)
+        if native.STOP:return 10
+        # Delegate to the vendored original Radio 0.2.27 backend, including
+        # its existing optional format fallback. No new capture engine.
+        sys.argv=[sys.argv[0],req.url,job['directory'],req.station,req.charset,shutil.which('streamripper') or '']
+        def native_with_cover(url,directory,station,charset):
+            return parity.record_mp3_fixture_or_worker(url,directory,station,req.cover_dir,charset=charset)
+        return native.main(record_func=native_with_cover,no_audio_code=10)
+    except Exception:return 2
+
+if __name__=='__main__':sys.exit(main())

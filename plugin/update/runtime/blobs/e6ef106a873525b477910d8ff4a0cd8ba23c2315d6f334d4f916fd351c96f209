@@ -1,0 +1,2 @@
+"""Lazy Media Portal YouTube module. No network or standalone config on import."""
+from .controller import YouTubeController,register,source

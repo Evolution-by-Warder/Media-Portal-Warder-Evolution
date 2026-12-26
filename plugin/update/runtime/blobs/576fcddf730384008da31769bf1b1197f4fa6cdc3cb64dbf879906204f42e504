@@ -1,0 +1,87 @@
+"""Original Warder separate-DASH audio switch with saved position and rollback.
+Only explicit user choices use an already resolved audio address. No network
+lookup or resolver rerun here. Native multiplexed tracks remain native.
+"""
+from time import monotonic
+
+class AudioSwitch:
+    def __init__(self,player,same,reference):
+        self.p=player;self.same=same;self.reference=reference;self.tracks=();self.current='';self.pending=None
+    def reset(self,payload=None):
+        self.pending=None;self.tracks=payload.video_audio_tracks if payload else ();self.current=payload.video_audio_id if payload else ''
+    def available(self):return len(self.tracks)>1 and self.pending is None
+    def _position(self,seek):
+        try:error,pos=seek.getPlayPosition();return int(pos) if not error and pos>=0 else None
+        except Exception:return None
+    def _seek(self):
+        try:return self.p.current_service().seek()
+        except Exception:return None
+    def choose(self):
+        if not self.available() or self.p.finished or not self.p.picture or not self.p.owns_nav:return
+        # Exact native ChoiceBox route from the proven standalone YouTube
+        # player. The custom RadioOptions selected-row layout callback is
+        # incompatible with the receiver's current OpenATV Screen creation.
+        from Screens.ChoiceBox import ChoiceBox
+        p=self.p;ref=p.ref;tracks=self.tracks
+        choices=[(t[1]+(' (aktuálny)' if t[0]==self.current else ''),t[0]) for t in tracks]
+        choices.sort(key=lambda choice:choice[1]!=self.current)
+        def done(choice=None):
+            if not isinstance(choice,(tuple,list)) or len(choice)!=2 or p.finished or self.tracks is not tracks or not self.same(ref,p.ref):return
+            if any(t[0]==choice[1] for t in tracks):self.select(choice[1])
+        p.session.openWithCallback(done,ChoiceBox,title='Zvuková stopa',list=choices)
+    def select(self,ident):
+        p=self.p
+        if not self.available() or p.finished or not p.owns_nav or not self.same(p.session.nav.getCurrentlyPlayingServiceReference(),p.ref):return False
+        track=next((t for t in self.tracks if t[0]==ident),None)
+        if track is None or ident==self.current:return False
+        seek=self._seek();pos=self._position(seek)
+        try:seekable=bool(seek and seek.isCurrentlySeekable())
+        except Exception:seekable=False
+        if pos is None or not seekable:p.switch_notice='Zvukovú stopu v tejto pozícii nemožno zmeniť';p.render_bar(p.current_service());return False
+        old=p.ref;address=old.getPath().split('&suburi=',1)[0]+'&suburi='+track[2]
+        if len(address)>8192:return False
+        ref=self.reference(5002,0,address)
+        if not ref.valid() or ref.type!=5002 or ref.getPath()!=address:return False
+        self.pending={'old':old,'new':ref,'old_id':self.current,'new_id':ident,'position':pos,'rollback':False,'paused':p.paused,'sent':False,'deadline':0}
+        p._close_subtitles();p.switch_notice='Mením zvuk…';self._start(ref);return True
+    def owns(self,current):
+        q=self.pending
+        return q is not None and (current is None or self.same(current,q['old']) or self.same(current,q['new']))
+    def _start(self,ref):
+        q=self.pending;p=self.p;q['target']=ref;q['sent']=False;q['deadline']=monotonic()+10;p.ref=ref
+        try:
+            try:r=p.session.nav.playService(ref,forceRestart=True,adjust=False)
+            except TypeError:
+                try:r=p.session.nav.playService(ref,forceRestart=True)
+                except TypeError:r=p.session.nav.playService(ref)
+            if r not in (0,None):self.fail()
+        except Exception:self.fail()
+    def tick(self):
+        q=self.pending;p=self.p
+        if q is None:return False
+        current=p.session.nav.getCurrentlyPlayingServiceReference()
+        if not self.owns(current):self.pending=None;p.owns_nav=False;p.close();return True
+        if self.same(current,q['target']):
+            seek=self._seek();pos=self._position(seek)
+            if pos is not None:
+                if q['sent'] and abs(pos-q['position'])<=270000:
+                    self.current=q['old_id'] if q['rollback'] else q['new_id'];self.pending=None
+                    p.paused=False
+                    if q['paused']:
+                        try:
+                            if p.current_service().pause().pause() in (None,0):p.paused=True
+                        except Exception:pass
+                    p.switch_notice='Predchádzajúca zvuková stopa obnovená' if q['rollback'] else ''
+                    p.render_bar(p.current_service());return True
+                if not q['sent']:
+                    try:
+                        if seek.isCurrentlySeekable() and seek.seekTo(q['position']) in (None,0):q['sent']=True
+                    except Exception:pass
+        if monotonic()>=q['deadline']:self.fail()
+        return True
+    def fail(self):
+        q=self.pending;p=self.p
+        if q is None:return
+        if not self.owns(p.session.nav.getCurrentlyPlayingServiceReference()):self.pending=None;p.owns_nav=False;p.close();return
+        if not q['rollback']:q['rollback']=True;self._start(q['old'])
+        else:self.pending=None;p.fail('Zmenu zvuku sa nepodarilo obnoviť')

@@ -1,0 +1,178 @@
+"""Local tag/cover reader for the Media Player. No remote lookup or writes to media."""
+from pathlib import Path
+from hashlib import sha256
+import os,json,shutil,subprocess,tempfile,time,re
+from .artwork import format_of,save_art,local_art
+_LIMIT=4*1024*1024
+FIELDS={'TPE1':'artist','TPE2':'albumartist','TALB':'album','TIT2':'title','TDRC':'year','TYER':'year','TCON':'genre','TRCK':'track'}
+def clean(v):return ' '.join(str(v or '').replace('\0',' ').split())[:240]
+def _text(data):
+    if not data:return ''
+    try:return clean(data[1:].decode(('latin1','utf-16','utf-16-be','utf-8')[data[0]],errors='replace'))
+    except (IndexError,UnicodeError):return ''
+def _sync(data):
+    if len(data)!=4 or any(x&128 for x in data):raise ValueError()
+    return (((data[0]<<7|data[1])<<7|data[2])<<7|data[3])
+def _picture(data):
+    try:format_of(data);return data
+    except (TypeError,ValueError):return b''
+def _id3(f,header):
+    tags={};art=b''
+    if len(header)!=10 or header[:3]!=b'ID3' or header[3] not in (3,4) or header[5]:return tags,art
+    count=_sync(header[6:10])
+    if count>_LIMIT:return tags,art
+    data=f.read(count);i=0
+    while i+10<=len(data):
+        h=data[i:i+10];n=_sync(h[4:8]) if header[3]==4 else int.from_bytes(h[4:8],'big');i+=10
+        if n<=0 or i+n>len(data):break
+        payload=data[i:i+n];i+=n;frame=h[:4].decode('ascii','ignore')
+        if h[8:10]!=b'\0\0':continue
+        if frame in FIELDS:tags[FIELDS[frame]]=_text(payload)
+        if frame=='APIC' and payload:
+            mime,sep,rest=payload[1:].partition(b'\0')
+            if not sep or not rest:continue
+            encoding=payload[0];desc=rest[1:]
+            if encoding in (1,2):
+                at=next((j for j in range(0,len(desc)-1,2) if desc[j:j+2]==b'\0\0'),-1);offset=2
+            else:at=desc.find(b'\0');offset=1
+            if at>=0:
+                img=_picture(desc[at+offset:])
+                if img and (not art or rest[0]==3):art=img
+    return tags,art
+def _comments(data):
+    tags={}
+    try:
+        n=int.from_bytes(data[:4],'little');i=4+n
+        if i+4>len(data):return tags
+        count=int.from_bytes(data[i:i+4],'little');i+=4
+        for _ in range(count):
+            if i+4>len(data):break
+            n=int.from_bytes(data[i:i+4],'little');i+=4
+            if i+n>len(data):break
+            raw=data[i:i+n];i+=n
+            k,sep,v=raw.decode('utf-8','replace').partition('=')
+            k={'date':'year','tracknumber':'track'}.get(k.lower(),k.lower())
+            if sep and k in ('artist','albumartist','album','title','year','genre','track'):tags[k]=clean(v)
+    except (ValueError,OverflowError):pass
+    return tags
+def _flac(f):
+    tags={};art=b'';read=0
+    while read<_LIMIT:
+        h=f.read(4)
+        if len(h)!=4:break
+        n=int.from_bytes(h[1:],'big');kind=h[0]&127;read+=4+n
+        if read>_LIMIT:break
+        data=f.read(n)
+        if len(data)!=n:break
+        if kind==0 and n>=18:
+            packed=int.from_bytes(data[10:18],'big');rate=packed>>44;total=packed&((1<<36)-1)
+            if rate:tags['duration']=str(total//rate)
+        if kind==4:tags.update(_comments(data))
+        if kind==6:
+            try:
+                typ=int.from_bytes(data[:4],'big');i=4
+                for _ in range(2):
+                    n=int.from_bytes(data[i:i+4],'big');i+=4+n
+                i+=16;n=int.from_bytes(data[i:i+4],'big');i+=4
+                picture=_picture(data[i:i+n])
+                if picture and (not art or typ==3):art=picture
+            except (ValueError,IndexError):pass
+        if h[0]&128:break
+    return tags,art
+def read_tags(path):
+    tags={};art=b''
+    try:
+        with Path(path).open('rb') as f:
+            start=f.read(10)
+            if start.startswith(b'ID3'):tags,art=_id3(f,start)
+            elif start.startswith(b'fLaC'):
+                f.seek(4);tags,art=_flac(f)
+            elif start.startswith(b'OggS'):
+                f.seek(0);data=f.read(256*1024)
+                for marker in (b'OpusTags',b'\x03vorbis'):
+                    i=data.find(marker)
+                    if i>=0:tags=_comments(data[i+len(marker):]);break
+            if not tags and Path(path).suffix.lower()=='.mp3':
+                f.seek(-128,2);data=f.read(128)
+                if data.startswith(b'TAG'):
+                    for k,a,b in (('title',3,33),('artist',33,63),('album',63,93),('year',93,97)):tags[k]=clean(data[a:b].decode('latin1').rstrip('\0'))
+    except (OSError,ValueError,TypeError):pass
+    return tags,art
+def recording_meta(path):
+    p=Path(path);result={}
+    if p.suffix.lower() not in ('.ts','.trp'):return result
+    try:
+        with Path(str(p)+'.meta').open('rb') as f:raw=f.read(8193)
+        if len(raw)>8192:return result
+        lines=raw.decode('utf-8','replace').splitlines()
+        if len(lines)>1:result['title']=clean(lines[1])
+        if len(lines)>2:result['description']=clean(lines[2])
+    except OSError:pass
+    return result
+def _run(args,stop,timeout=3):
+    """Optional local-only probe, no shell; stop promptly on selection change."""
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.DEVNULL)
+            deadline=time.monotonic()+timeout
+            while proc.poll() is None:
+                if stop.is_set() or time.monotonic()>deadline:
+                    proc.kill();proc.wait();return b''
+                time.sleep(.04)
+            if proc.returncode or stop.is_set():return b''
+            out.seek(0);data=out.read(1024*1024+1)
+            return data if len(data)<=1024*1024 else b''
+        except (OSError,ValueError):return b''
+def probe(path,stop):
+    bin=shutil.which('ffprobe')
+    if not bin or stop.is_set():return {}
+    raw=_run([bin,'-v','error','-protocol_whitelist','file,pipe','-show_entries','format=duration:format_tags=artist,album_artist,album,title,date,genre,track:stream=codec_type,codec_name,width,height,r_frame_rate,bit_rate','-of','json',str(path)],stop,2.5)
+    try:
+        obj=json.loads(raw);fmt=obj.get('format',{});tags={k.lower():clean(v) for k,v in fmt.get('tags',{}).items()};result={k:tags.get(k,'') for k in ('artist','album','title','genre','track')};result['year']=tags.get('date','');result['albumartist']=tags.get('album_artist','')
+        dur=float(fmt.get('duration','0'))
+        if 0<dur<10**8:result['duration']=str(int(dur))
+        for st in obj.get('streams',[]):
+            typ=st.get('codec_type')
+            if typ in ('video','audio') and not result.get(typ):result[typ]=clean(st.get('codec_name','')).upper()
+            if typ=='video' and st.get('width') and st.get('height'):result['resolution']='%s × %s'%(st['width'],st['height'])
+        return {k:v for k,v in result.items() if v}
+    except (ValueError,TypeError,AttributeError,OverflowError):return {}
+def thumbnail(path,stop):
+    """Only on selected video preview, optional ffmpeg; cached for later playback."""
+    from .artwork import cache_root
+    p=Path(path)
+    try:
+        st=p.stat();key='local-frame:'+str(p)+':'+str(st.st_size)+':'+str(st.st_mtime_ns)
+        target=cache_root()/(sha256(key.encode()).hexdigest()+'.jpg')
+        if target.is_file() and not target.is_symlink():return str(target)
+        binary=shutil.which('ffmpeg')
+        if not binary or stop.is_set():return ''
+        raw=_run([binary,'-nostdin','-v','error','-protocol_whitelist','file,pipe','-threads','1','-ss','1','-i',str(p),'-map','0:v:0','-frames:v','1','-vf','scale=440:248:force_original_aspect_ratio=decrease','-q:v','4','-f','image2pipe','-vcodec','mjpeg','pipe:1'],stop,3.0)
+        if raw and not stop.is_set():return save_art(raw,key)
+    except (OSError,ValueError,TypeError):pass
+    return ''
+def art(path,stop,embedded=b'',frame=False):
+    p=Path(path)
+    if embedded and not stop.is_set():
+        try:return save_art(embedded,sha256(embedded).hexdigest())
+        except (OSError,ValueError):pass
+    for candidate in (p.with_suffix('.jpg'),p.with_suffix('.png'),p.with_suffix('.jpeg'),p.parent/'folder.jpg',p.parent/'folder.png',p.parent/'cover.jpg',p.parent/'cover.png'):
+        if stop.is_set():return ''
+        if candidate==p:continue
+        result=local_art(candidate,stop)
+        if result:return result
+    return thumbnail(p,stop) if frame else ''
+def duration(seconds):
+    try:s=int(seconds);return '%d:%02d:%02d'%(s//3600,(s//60)%60,s%60) if s>=3600 else '%d:%02d'%(s//60,s%60) if s>0 else ''
+    except (ValueError,TypeError):return ''
+def lyrics(path):
+    # Only the user's sidecar, no lyrics service or network reconstruction.
+    p=Path(path)
+    for candidate in (p.with_suffix('.lrc'),p.with_suffix('.lyrics')):
+        try:
+            with candidate.open('rb') as f:raw=f.read(128*1024+1)
+            if len(raw)>128*1024:continue
+            lines=raw.decode('utf-8-sig',errors='replace').splitlines()
+            return tuple(re.sub(r'^\[[0-9:.]+\]\s*','',l) for l in lines if l)
+        except OSError:continue
+    return ()

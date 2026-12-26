@@ -1,0 +1,38 @@
+"""Read TV Košice's public editorial playlist in broadcaster order."""
+import re
+from .preview_hls import PublicFetch
+
+PAGE="https://www.tvkosice.sk/live/"
+STATION="web:tv-kosice-reportaze"
+START="$('#video').liveVideoPlayer({}, ["
+VIDEO=re.compile(r"""\{sources:\[\{src:'(https://data\.tvkosice\.sk/userdata/(?:[a-f0-9]{2}/){12}[a-f0-9]{24}/videos/\d{4}/\d{1,2}/\d{1,2}/[0-9a-f-]{36}\.mp4)'\}\]\}""")
+MAX=512*1024
+
+
+def is_kosice(row):
+    return bool(row and row[0]==STATION and row[3].get("web_page")==PAGE)
+
+
+def clips(raw):
+    if len(raw)>MAX:
+        raise ValueError("Oversized TV Košice page")
+    _, mark, tail=raw.decode("utf-8-sig").partition(START)
+    block, end, _=tail.partition("]);")
+    if not mark or not end:
+        raise ValueError("No TV Košice playlist")
+    matches=tuple(dict.fromkeys(VIDEO.findall(block)))
+    if not matches or len(matches)>48 or VIDEO.sub("",block).strip(" ,\n\r\t"):
+        raise ValueError("Invalid TV Košice playlist")
+    return matches
+
+
+def resolve_reports(stop, fetch=None):
+    if stop.is_set():
+        raise InterruptedError()
+    request=fetch or PublicFetch(host_allowed=lambda h:h=="www.tvkosice.sk")
+    url, content=request(PAGE,MAX,stop)
+    if stop.is_set():
+        raise InterruptedError()
+    if url!=PAGE:
+        raise ValueError("Unexpected TV Košice page")
+    return clips(content)

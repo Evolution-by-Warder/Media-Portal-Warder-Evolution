@@ -1,0 +1,71 @@
+"""Radio Blue: a single user-initiated player handoff; metadata-only matching."""
+from pathlib import Path
+from dataclasses import replace
+from .engine import Worker,Reply,close_quietly
+from .model import Page,Action
+from .radio_song_search import song_query,first_result
+
+class DirectRadioSong:
+    def __init__(self,source,registry,artist,title,cover,guard):
+        self.source=source;self.worker=Worker()
+        self.guard=guard;self.artist,self.title=artist,title;self.cover=cover;self.done=False;self.error=''
+        # The old standalone Radio dispatched one worker per button press.
+        # Avoid four independent GUI timer handshakes; retain the exact same
+        # existing controller actions, station ownership and cancellation token.
+        def job(g,cancel):
+            c=None
+            def unavailable(message):return Reply(g,"song_error",message)
+            try:
+                if cancel.is_set() or not source.available or not registry.available(source.module):return unavailable("YouTube nie je dostupný")
+                c=registry.create(source);home=c.open(cancel)
+                if cancel.is_set() or not isinstance(home,Page):return unavailable("Skladba sa zmenila")
+                query=song_query(self.artist,self.title)
+                if not query:return unavailable("Informácie o skladbe nie sú dostupné")
+                page=c.search_radio_track(home,query,cancel)
+                if cancel.is_set() or not isinstance(page,Page):return unavailable("Skladba sa zmenila")
+                row=first_result(page.rows)
+                if row is None:return unavailable("Skladba v YouTube nebola nájdená")
+                vid=row.id.split(':')[1];detail=c.request(page,row,'row',cancel)
+                if cancel.is_set() or not isinstance(detail,Page) or detail.id!='yt:video:'+vid:return unavailable("Skladba sa zmenila")
+                play=next((x for x in detail.rows if x.id=='play:'+vid and x.enabled),None)
+                if play is None:return unavailable("Táto verzia nie je dostupná")
+                action=c.request(detail,play,'row',cancel)
+                if not isinstance(action,Action) or action.kind!='play':return unavailable("Prehrávač nie je dostupný")
+                local=self.cover
+                if local and Path(local).is_file() and not Path(local).is_symlink():
+                    def with_cover(payload):
+                        fallback=payload.artwork_loader;alternate=payload.retry_loader
+                        def artwork(stop):
+                            if stop.is_set():return ''
+                            if Path(local).is_file() and not Path(local).is_symlink():return local
+                            return fallback(stop) if fallback else ''
+                        def retry(stop):
+                            other=alternate(stop)
+                            return with_cover(other) if other is not None else None
+                        return replace(payload,artwork_loader=artwork,retry_loader=retry if alternate else None)
+                    action=replace(action,payload=with_cover(action.payload))
+                # Worker.discard retires the owner if a cancellation races here.
+                return Reply(g,'action',action)
+            finally:close_quietly(c)
+        self.worker.submit(job)
+    @property
+    def thread(self):return self.worker.thread
+    def current(self):
+        try:return bool(self.guard())
+        except Exception:return False
+    def close(self):
+        if not self.done:self.done=True;self.worker.stop()
+    def fail(self,message):
+        self.error=message;self.close();return None
+    def poll(self):
+        if self.done:return None
+        if not self.current():return self.fail('Skladba sa zmenila')
+        reply=self.worker.poll()
+        if reply is None:return None
+        if reply.kind=='song_error':return self.fail(reply.page)
+        if reply.error or reply.kind!='action' or not isinstance(reply.page,Action):return self.fail('YouTube skladba nie je dostupná')
+        action=reply.page
+        if not self.current():
+            self.worker.retire(action.payload.owner)
+            return self.fail('Skladba sa zmenila')
+        self.close();return action,self.source

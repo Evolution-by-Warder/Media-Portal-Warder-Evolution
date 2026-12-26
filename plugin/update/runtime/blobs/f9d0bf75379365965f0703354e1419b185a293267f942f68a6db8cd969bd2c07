@@ -1,0 +1,105 @@
+"""Local public YouTube IDs only; no signed URLs, cookies, or standalone state."""
+from pathlib import Path
+from threading import RLock
+import json,os,stat,tempfile,re
+from .vendor.home_feed import VIDEO_ID
+LOCK=RLock();LIMITS={'history':100,'favourites':6000,'channels':6000,'playlists':6000}
+CAP=6000;MAX_BYTES=5*1024*1024
+
+def label(value):return re.sub(r'https?://\S+','[odkaz]',' '.join(str(value or '').split()),flags=re.I)[:160]
+def video(row):
+    if not isinstance(row,dict) or not isinstance(row.get('video_id'),str) or not VIDEO_ID.fullmatch(row['video_id']):raise ValueError('Invalid video')
+    ch=row.get('channel_id');return {'video_id':row['video_id'],'title':label(row.get('title')) or 'YouTube video','channel':label(row.get('channel')) or 'YouTube','channel_id':ch if isinstance(ch,str) and re.fullmatch(r'UC[A-Za-z0-9_-]{22}',ch) else '', 'is_live':row.get('is_live') is True,'published_at':label(row.get('published_at')),'saved_on_receiver':row.get('saved_on_receiver') is True}
+def channel(row):
+    if not isinstance(row,dict) or not isinstance(row.get('channel_id'),str) or not re.fullmatch(r'UC[A-Za-z0-9_-]{22}',row['channel_id']):raise ValueError('Invalid channel')
+    return {'channel_id':row['channel_id'],'channel':label(row.get('channel')) or 'YouTube'}
+def playlist(row):
+    from .playlist import playlist_id
+    if not isinstance(row,dict):raise ValueError('Invalid playlist')
+    return {'playlist_id':playlist_id(row.get('playlist_id')),'title':label(row.get('title')) or 'YouTube playlist'}
+class Library:
+    def __init__(self,path):self.path=Path(path)
+    def read(self):
+        empty={'history':[],'favourites':[],'channels':[],'playlists':[]}
+        try:
+            fd=os.open(self.path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as f:
+                st=os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:raise ValueError('Unsafe saved library')
+                raw=f.read(MAX_BYTES+1)
+            if len(raw)>MAX_BYTES:raise ValueError('Saved library too large')
+            doc=json.loads(raw)
+            for k,fn,identity in (('history',video,'video_id'),('favourites',video,'video_id'),('channels',channel,'channel_id'),('playlists',playlist,'playlist_id')):
+                seen=set();rows=doc.get(k,[])
+                if isinstance(rows,list):
+                    for row in rows[:LIMITS[k]]:
+                        try:r=fn(row)
+                        except ValueError:continue
+                        if r[identity] not in seen:seen.add(r[identity]);empty[k].append(r)
+        except FileNotFoundError:pass
+        except (OSError,ValueError,TypeError,AttributeError):raise ValueError('Saved YouTube library could not be read') from None
+        return empty
+    def _save(self,data):
+        self.path.parent.mkdir(parents=True,mode=0o700,exist_ok=True);st=self.path.parent.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o700 or self.path.is_symlink():raise ValueError('Unsafe YouTube library')
+        fd,name=tempfile.mkstemp(prefix='.library-',dir=self.path.parent)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump(data,f,ensure_ascii=False,separators=(',',':'));f.flush();os.fsync(f.fileno())
+            os.replace(name,self.path)
+        finally:
+            if os.path.exists(name):os.unlink(name)
+    def played(self,row):
+        row=video(row)
+        with LOCK:
+            data=self.read();data['history']=([row]+[x for x in data['history'] if x['video_id']!=row['video_id']])[:LIMITS['history']];self._save(data)
+    def toggle(self,key,row):
+        if key not in ('favourites','channels','playlists'):raise ValueError('Invalid library list')
+        identity,fn={'channels':('channel_id',channel),'favourites':('video_id',video),'playlists':('playlist_id',playlist)}[key];row=fn(row)
+        with LOCK:
+            data=self.read();old=data[key];remaining=[x for x in old if x[identity]!=row[identity]]
+            adding=len(remaining)==len(old)
+            if adding:
+                if len(old)>=LIMITS[key]:raise ValueError('Saved list is full')
+                if key=='favourites':row['saved_on_receiver']=True
+                remaining=[row]+remaining
+            data[key]=remaining;self._save(data);return adding
+
+    def set_favourite(self,row,enabled=True):
+        row=video(row)
+        with LOCK:
+            data=self.read();old=data['favourites'];existing=next((x for x in old if x['video_id']==row['video_id']),None)
+            if enabled and existing and existing.get('saved_on_receiver'):return True
+            if enabled and not existing and len(old)>=LIMITS['favourites']:raise ValueError('Saved list is full')
+            remaining=[x for x in old if x['video_id']!=row['video_id']]
+            if enabled:
+                row=dict(existing or row);row['saved_on_receiver']=True;remaining.insert(0,row)
+            data['favourites']=remaining;self._save(data);return bool(enabled)
+    def remove(self,key,ident):
+        if key not in LIMITS:raise ValueError('Unknown saved list')
+        keyfield={'history':'video_id','favourites':'video_id','channels':'channel_id','playlists':'playlist_id'}[key]
+        with LOCK:
+            data=self.read();old=data[key];data[key]=[x for x in old if x[keyfield]!=ident];self._save(data)
+            return len(old)!=len(data[key])
+    def clear(self,key):
+        if key not in ('history','favourites'):raise ValueError('Unknown saved list')
+        with LOCK:
+            data=self.read();data[key]=[];self._save(data)
+    def merge(self,rows):
+        # Original Likes merge: explicit receiver saves first, then remote
+        # order, then existing local entries; never erase saved IDs on outage.
+        with LOCK:
+            data=self.read();old=data['favourites'];existing={x['video_id']:x for x in old};out=[x for x in old if x.get('saved_on_receiver')]
+            seen={x['video_id'] for x in out};added=0
+            for raw in rows:
+                try:row=video(raw)
+                except ValueError:continue
+                k=row['video_id']
+                if k in seen:continue
+                if len(out)>=LIMITS['favourites']:break
+                out.append(existing.get(k,row));seen.add(k)
+                if k not in existing:added+=1
+            for row in old:
+                if row['video_id'] not in seen and len(out)<LIMITS['favourites']:out.append(row);seen.add(row['video_id'])
+            # Never discard manually saved old rows on reaching capacity.
+            if any(k not in seen for k in existing):return {'added':0,'total':len(old),'capacity_reached':True}
+            data['favourites']=out;self._save(data);return {'added':added,'total':len(out),'capacity_reached':len(out)>=LIMITS['favourites']}

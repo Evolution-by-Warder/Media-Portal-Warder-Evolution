@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Warder Evolution, 2026-11-29: standalone, without Enigma2 imports.
+# -*- coding: utf-8 -*-
+"""Independent adaptation of the proven Warder Radio YouTube resolver.
+
+The included GPL-2.0 YouTube extraction sources and attribution are preserved
+under youtube_engine/. Called only from a worker, never from the GUI thread.
+"""
+import json
+import re
+import ssl
+import time
+from threading import Lock
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+from .settings import config
+
+USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"
+MAX_RESPONSE_BYTES = 3 * 1024 * 1024
+LIMIT = 8
+MAX_AUDIO_TRACKS = 24
+# The borrowed extractor uses global, plugin-local quality settings and a
+# global priority table. Serialize just extraction, never Enigma2 GUI work.
+EXTRACTOR_LOCK = Lock()
+QUALITY_ITAGS = {"360": "18", "480": "35", "720": "22",
+                 "1080": "37", "1440": "38", "2160": "38"}
+QUALITY_HEIGHTS = {name: int(name) for name in QUALITY_ITAGS}
+
+
+def allowed_origin(url, media=False):
+    if not isinstance(url, str) or not url or len(url) > 8192:
+        raise ValueError("Unsupported YouTube address")
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        allowed = (host == "googlevideo.com" or host.endswith(".googlevideo.com")) if media else (
+            host == "youtube.com" or host.endswith(".youtube.com")
+            or host == "googlevideo.com" or host.endswith(".googlevideo.com"))
+        if (parts.scheme != "https" or not allowed or parts.username is not None
+                or parts.password is not None or parts.port not in (None, 443) or parts.fragment
+                or any(char in url for char in "\r\n\0")):
+            raise ValueError("Unsupported YouTube address")
+    except ValueError:
+        raise ValueError("Unsupported YouTube address") from None
+    return url
+
+
+def valid_audio_language(value):
+    return isinstance(value, str) and (value == "original" or
+        re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}", value) is not None)
+
+
+def audio_track_metadata(raw):
+    """Only keep bounded, genuine upstream track IDs and printable names."""
+    if not isinstance(raw, dict):
+        return None
+    track_id = raw.get("id")
+    name = raw.get("displayName")
+    if not isinstance(track_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", track_id):
+        return None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    name = " ".join(name.split())[:120]
+    if not name or not all(c.isprintable() for c in name):
+        return None
+    lang = track_id.split(".", 1)[0].lower()
+    if not valid_audio_language(lang) or lang == "original":
+        lang = ""
+    return {"id": track_id, "name": name, "language": lang,
+            "original": raw.get("audioIsOriginal") is True or
+                bool(re.search(r"\boriginal\b", name, re.I)),
+            "default": raw.get("audioIsDefault") is True}
+
+
+def choose_audio_track(tracks, preference="original"):
+    """Exact language, base language, identified original, default, first."""
+    if preference != "original" and valid_audio_language(preference):
+        for track in tracks:
+            if track["language"] == preference:
+                return track
+        for track in tracks:
+            if track["language"] and track["language"].split("-")[0] == preference.split("-")[0]:
+                return track
+    return next((t for t in tracks if t["original"]),
+                next((t for t in tracks if t["default"]), tracks[0] if tracks else None))
+
+
+class Transport:
+    """Verified HTTPS/URL allowlist with a single bounded request deadline."""
+    def __init__(self, opener=None, clock=time.monotonic):
+        self.clock = clock
+        self.deadline = clock() + 30
+        self.opener = opener or (lambda request, timeout: build_opener(NoRedirect()).open(request, timeout=timeout))
+
+    def page(self, url, data=None, headers=None):
+        allowed_origin(url)
+        remaining = self.deadline - self.clock()
+        if remaining <= 0:
+            raise TimeoutError("YouTube lookup deadline exceeded")
+        body = json.dumps(data).encode("utf-8") if data is not None else None
+        request_headers = {"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"}
+        request_headers.update(headers or {})
+        if body is not None:
+            request_headers["Content-Type"] = "application/json"
+        req = Request(url, data=body, headers=request_headers)
+        chunks, count = [], 0
+        with self.opener(req, timeout=min(5, remaining)) as response:
+            target = (getattr(response, "url", None)
+                      or (response.geturl() if hasattr(response, "geturl") else url))
+            allowed_origin(target)
+            while True:
+                if self.clock() >= self.deadline:
+                    raise TimeoutError("YouTube lookup deadline exceeded")
+                chunk = response.read(min(65536, MAX_RESPONSE_BYTES + 1 - count))
+                if not chunk:
+                    break
+                count += len(chunk)
+                if count > MAX_RESPONSE_BYTES:
+                    raise ValueError("YouTube response exceeded size limit")
+                chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", "replace")
+
+
+def extract_candidates(video_id, quality="720", dash=False,
+                       resolver_factory=None, transport_factory=Transport, audio_language="original"):
+    """Return up to eight validated playable sources, with native backends.
+
+    Video/DASH candidates obey the requested ceiling. HLS is adaptive and
+    may dynamically choose another resolution; it is not a hard cap.
+    """
+    if not isinstance(video_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise ValueError("Invalid YouTube ID")
+    if quality not in QUALITY_ITAGS:
+        raise ValueError("Invalid quality")
+    if not valid_audio_language(audio_language):
+        raise ValueError("Invalid audio language")
+    if resolver_factory is None:
+        from .extractor import YouTubeVideoUrl
+        resolver_factory = YouTubeVideoUrl
+    with EXTRACTOR_LOCK:
+        previous_quality = config.plugins.YouTube.maxResolution.value
+        previous_height = config.plugins.YouTube.maxHeight.value
+        config.plugins.YouTube.maxResolution.value = QUALITY_ITAGS[quality]
+        config.plugins.YouTube.maxHeight.value = QUALITY_HEIGHTS[quality]
+        try:
+            resolver = resolver_factory()
+            resolver.enable_dash = bool(dash)
+            resolver.audio_language = audio_language
+            resolver._download_webpage = transport_factory().page
+            first = resolver.extract(video_id)
+            candidates = [first] + list(getattr(resolver, "playback_urls", []))
+            tracks = list(getattr(resolver, "audio_tracks", []))[:MAX_AUDIO_TRACKS]
+        finally:
+            config.plugins.YouTube.maxResolution.value = previous_quality
+            config.plugins.YouTube.maxHeight.value = previous_height
+    result, seen = [], set()
+    for url in candidates:
+        if not isinstance(url, str) or url in seen:
+            continue
+        parts = url.split("&suburi=")
+        try:
+            if len(parts) == 1:
+                allowed_origin(parts[0], media=True)
+                kind = 4097
+            elif len(parts) == 2 and dash:
+                allowed_origin(parts[0], media=True)
+                allowed_origin(parts[1], media=True)
+                kind = 5002
+            else:
+                continue
+        except ValueError:
+            continue
+        seen.add(url)
+        entry = {"url": url, "service_type": kind}
+        if kind == 5002:
+            safe_tracks = []
+            for track in tracks:
+                try:
+                    allowed_origin(track["url"], media=True)
+                    if "&suburi=" not in track["url"]:
+                        safe_tracks.append(track)
+                except (KeyError, TypeError, ValueError):
+                    continue
+            current = next((t for t in safe_tracks if t["url"] == parts[1]), None)
+            if current:
+                entry["audio_id"] = current["id"]
+                entry["audio_tracks"] = safe_tracks
+        result.append(entry)
+        if len(result) == LIMIT:
+            break
+    if not result:
+        raise ValueError("No safe playable YouTube stream was found")
+    # With a verified ServiceApp exteplayer3, try separate video+audio DASH
+    # ahead of legacy muxed 360p; retain all safe MP4/HLS fallbacks.
+    # Without DASH support the existing 4097 order is unchanged.
+    if dash and (QUALITY_HEIGHTS[quality] >= 720 or any(
+            len(row.get("audio_tracks", [])) > 1 for row in result)):
+        result.sort(key=lambda item: (0 if len(item.get("audio_tracks", [])) > 1 else
+                    1 if item["service_type"] == 5002 else 2))
+    return result

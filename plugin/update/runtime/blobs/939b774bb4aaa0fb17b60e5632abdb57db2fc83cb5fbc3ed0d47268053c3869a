@@ -1,0 +1,48 @@
+"""Exact country names and country codes; no station-name inference."""
+COUNTRY_CODES = {'Afganistan': 'AF', 'Albánsko': 'AL', 'Alžírsko': 'DZ', 'Americké Panenské ostrovy': 'VI', 'Andorra': 'AD', 'Angola': 'AO', 'Antigua a Barbuda': 'AG', 'Argentína': 'AR', 'Arménsko': 'AM', 'Aruba': 'AW', 'Austrália': 'AU', 'Azerbajdžan': 'AZ', 'Bahamy': 'BS', 'Bahrajn': 'BH', 'Bangladéš': 'BD', 'Barbados': 'BB', 'Belgicko': 'BE', 'Belize': 'BZ', 'Benin': 'BJ', 'Bielorusko': 'BY', 'Bolívia': 'BO', 'Bonaire': 'BQ', 'Bosna a Hercegovina': 'BA', 'Bosnia and Herzegovina': 'BA', 'Botswana': 'BW', 'Brazília': 'BR', 'Britské Panenské ostrovy': 'VG', 'Brunej': 'BN', 'Bulharsko': 'BG', 'Burkina Faso': 'BF', 'Burundi': 'BI', 'Chorvátsko': 'HR', 'Curaçao': 'CW', 'Cyprus': 'CY', 'Dominikánska republika': 'DO', 'Dánsko': 'DK', 'Džibutsko': 'DJ', 'Egypt': 'EG', 'Ekvádor': 'EC', 'Eritrea': 'ER', 'Estónsko': 'EE', 'Etiópia': 'ET', 'Faerské ostrovy': 'FO', 'Filipíny': 'PH', 'Francúzska Guyana': 'GF', 'Francúzsko': 'FR', 'Fínsko': 'FI', 'Gambia': 'GM', 'Ghana': 'GH', 'Gruzínsko': 'GE', 'Grécko': 'GR', 'Grónsko': 'GL', 'Guadeloupe': 'GP', 'Guam': 'GU', 'Guatemala': 'GT', 'Guinea': 'GN', 'Guyana': 'GY', 'Haiti': 'HT', 'Holandsko': 'NL', 'Honduras': 'HN', 'Hong Kong': 'HK', 'Hongkong': 'HK', 'Hongkong – OAO Číny': 'HK', 'India': 'IN', 'Indonézia': 'ID', 'Irak': 'IQ', 'Irán': 'IR', 'Island': 'IS', 'Izrael': 'IL', 'Jamajka': 'JM', 'Japonsko': 'JP', 'Jemen': 'YE', 'Jordánsko': 'JO', 'Južná Afrika': 'ZA', 'Južná Kórea': 'KR', 'Kambodža': 'KH', 'Kamerun': 'CM', 'Kanada': 'CA', 'Kapverdy': 'CV', 'Karibské Holandsko': 'BQ', 'Katar': 'QA', 'Kazachstan': 'KZ', 'Keňa': 'KE', 'Kirgizsko': 'KG', 'Kolumbia': 'CO', 'Konžská demokratická republika': 'CD', 'Konžská republika': 'CG', 'Kosovo': 'XK', 'Kostarika': 'CR', 'Kuba': 'CU', 'Kuvajt': 'KW', 'Laos': 'LA', 'Libanon': 'LB', 'Lichtenštajnsko': 'LI', 'Litva': 'LT', 'Lotyšsko': 'LV', 'Luxembursko': 'LU', 'Líbya': 'LY', 'Macao – OAO Číny': 'MO', 'Malajzia': 'MY', 'Malawi': 'MW', 'Maldivy': 'MV', 'Mali': 'ML', 'Malta': 'MT', 'Maroko': 'MA', 'Martinik': 'MQ', 'Mauritánia': 'MR', 'Maurícius': 'MU', 'Maďarsko': 'HU', 'Mexiko': 'MX', 'Mjanmarsko': 'MM', 'Moldavsko': 'MD', 'Monako': 'MC', 'Mongolsko': 'MN', 'Mozambik': 'MZ', 'Namíbia': 'NA', 'Nemecko': 'DE', 'Nepál': 'NP', 'Niger': 'NE', 'Nigéria': 'NG', 'Nikaragua': 'NI', 'Nová Kaledónia': 'NC', 'Nový Zéland': 'NZ', 'Nórsko': 'NO', 'Omán': 'OM', 'Pakistan': 'PK', 'Palestína': 'PS', 'Palestine': 'PS', 'Palestínska samospráva': 'PS', 'Panama': 'PA', 'Papua-Nová Guinea': 'PG', 'Paraguaj': 'PY', 'Peru': 'PE', 'Pobrežie Slonoviny': 'CI', 'Portoriko': 'PR', 'Portugalsko': 'PT', 'Poľsko': 'PL', 'Rakúsko': 'AT', 'Republic of the Congo': 'CG', 'Rovníková Guinea': 'GQ', 'Rumunsko': 'RO', 'Rusko': 'RU', 'Rwanda': 'RW', 'Réunion': 'RE', 'SAE': 'AE', 'Saint Kitts and Nevis': 'KN', 'Saint Lucia': 'LC', 'Salvádor': 'SV', 'San Maríno': 'SM', 'Saudská Arábia': 'SA', 'Senegal': 'SN', 'Severná Kórea': 'KP', 'Severné Macedónsko': 'MK', 'Sierra Leone': 'SL', 'Singapur': 'SG', 'Slovensko': 'SK', 'Slovinsko': 'SI', 'Somálsko': 'SO', 'Spojené arabské emiráty': 'AE', 'Spojené kráľovstvo': 'GB', 'Srbsko': 'RS', 'Srí Lanka': 'LK', 'Sudán': 'SD', 'Surinam': 'SR', 'Svätá Lucia': 'LC', 'Svätý Bartolomej': 'BL', 'Svätý Krištof a Nevis': 'KN', 'Svätý Martin (hol.)': 'SX', 'Sýria': 'SY', 'Taiwan': 'TW', 'Taliansko': 'IT', 'Tanzánia': 'TZ', 'Thajsko': 'TH', 'Togo': 'TG', 'Trinidad a Tobago': 'TT', 'Trinidad and Tobago': 'TT', 'Tunisko': 'TN', 'Turecko': 'TR', 'Turkménsko': 'TM', 'USA': 'US', 'Uganda': 'UG', 'Ukrajina': 'UA', 'Uruguaj': 'UY', 'Uzbekistan': 'UZ', 'Vatikán': 'VA', 'Venezuela': 'VE', 'Vietnam': 'VN', 'Zimbabwe': 'ZW', 'Západná Sahara': 'EH', 'Írsko': 'IE', 'Čad': 'TD', 'Česko': 'CZ', 'Čierna Hora': 'ME', 'Čile': 'CL', 'Čína': 'CN', 'Španielsko': 'ES', 'Švajčiarsko': 'CH', 'Švédsko': 'SE'}
+
+# Territories and countries used by the legacy as well as sharded catalogues.
+COUNTRY_CODES.update({'Alandy': 'AX', 'Americká Samoa': 'AS', 'Anguilla': 'AI', 'Antarktída': 'AQ', 'Bermudy': 'BM', 'Bhután': 'BT', 'Bouvetov ostrov': 'BV', 'Britské indickooceánske územie': 'IO', 'Kajmanie ostrovy': 'KY', 'Stredoafrická republika': 'CF', 'Vianočný ostrov': 'CX', 'Kokosové ostrovy': 'CC', 'Komory': 'KM', 'Cookove ostrovy': 'CK', 'Dominika': 'DM', 'Východný Timor': 'TL', 'Falklandy': 'FK', 'Fidži': 'FJ', 'Francúzska Polynézia': 'PF', 'Francúzske južné a antarktické územia': 'TF', 'Gabon': 'GA', 'Gibraltár': 'GI', 'Grenada': 'GD', 'Guernsey': 'GG', 'Guinea-Bissau': 'GW', 'Heardov ostrov a Macdonaldove ostrovy': 'HM', 'Ostrov Man': 'IM', 'Jersey': 'JE', 'Kiribati': 'KI', 'Lesotho': 'LS', 'Libéria': 'LR', 'Madagaskar': 'MG', 'Marshallove ostrovy': 'MH', 'Mayotte': 'YT', 'Mikronézia': 'FM', 'Montserrat': 'MS', 'Nauru': 'NR', 'Niue': 'NU', 'Norfolk': 'NF', 'Severné Mariány': 'MP', 'Palau': 'PW', 'Pitcairnove ostrovy': 'PN', 'Svätá Helena': 'SH', 'Svätý Martin (fr.)': 'MF', 'Saint Pierre a Miquelon': 'PM', 'Svätý Vincent a Grenadíny': 'VC', 'Samoa': 'WS', 'Seychely': 'SC', 'Šalamúnove ostrovy': 'SB', 'Južná Georgia a Južné Sandwichove ostrovy': 'GS', 'Južný Sudán': 'SS', 'Svalbard a Jan Mayen': 'SJ', 'Eswatini': 'SZ', 'Svätý Tomáš a Princov ostrov': 'ST', 'Tadžikistan': 'TJ', 'Tokelau': 'TK', 'Tonga': 'TO', 'Turks a Caicos': 'TC', 'Tuvalu': 'TV', 'Menšie odľahlé ostrovy USA': 'UM', 'Spojené štáty': 'US', 'Vanuatu': 'VU', 'Wallis a Futuna': 'WF', 'Zambia': 'ZM', 'Bermuda': 'BM', 'French Polynesia': 'PF', 'Gibraltar': 'GI', 'Cayman Islands': 'KY', 'Seychelles': 'SC'})
+
+# Exact aliases for the TV country filter; never rewrite station metadata.
+from unicodedata import normalize
+
+_TV_COUNTRY_GROUPS = {
+    "Bosna a Hercegovina": ("Bosnia and Herzegovina", "Bosnia & Herzegovina"),
+    "Hongkong": ("Hong Kong", "Honkong", "Honkong – OAO Číny", "Hongkong – OAO Číny", "Hong Kong SAR China"),
+    "Palestína": ("Palestine", "Palestínska samospráva", "Palestínske územia"),
+}
+
+def _country_key(value):
+    return " ".join(normalize("NFC", value).casefold().replace("–", "-").split())
+
+_TV_COUNTRY_ALIASES = {_country_key(name): canonical
+                       for canonical, aliases in _TV_COUNTRY_GROUPS.items()
+                       for name in (canonical, *aliases)}
+
+def tv_country(value):
+    return _TV_COUNTRY_ALIASES.get(_country_key(value), value) if value else value
+
+
+# Regions have their own graphic, not an ISO code borrowed from a member country.
+_REGIONAL_MARKS = {
+    "európa": ("eu", "EUR"),
+    "europa": ("eu", "EUR"),
+    "europe": ("eu", "EUR"),
+    "balkán": ("region-balkan", "BALK"),
+    "balkan": ("region-balkan", "BALK"),
+    "balkans": ("region-balkan", "BALK"),
+    "arabský svet": ("region-arab-world", "ARAB"),
+    "arabsky svet": ("region-arab-world", "ARAB"),
+    "arab world": ("region-arab-world", "ARAB"),
+    "medzinárodné": ("un", "OSN"),
+    "medzinarodne": ("un", "OSN"),
+    "international": ("un", "OSN"),
+    "normanské ostrovy": ("region-channel-islands", "CI"),
+    "normanske ostrovy": ("region-channel-islands", "CI"),
+    "channel islands": ("region-channel-islands", "CI"),
+}
+
+
+def regional_mark(country):
+    return _REGIONAL_MARKS.get(_country_key(country)) if isinstance(country, str) else None

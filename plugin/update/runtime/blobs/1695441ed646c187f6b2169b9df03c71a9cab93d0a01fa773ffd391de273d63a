@@ -1,0 +1,62 @@
+"""One-line content-width rail, adapted from original Warder chip_layout.
+Pure conservative text measurement: no native clipping and no result filtering.
+"""
+import unicodedata
+
+CHIP_LEFT=440
+CHIP_RIGHT=1555
+CHIP_GAP=7
+MAX_VISIBLE=7
+
+def visual_width(text,pt=22):
+    value=0
+    for ch in str(text or ''):
+        if unicodedata.combining(ch):continue
+        east=unicodedata.east_asian_width(ch)
+        if east in ('W','F'):value+=pt
+        elif ch in "ilíI.,'!;| ":value+=pt*.37
+        elif ch in 'MW@ŽŠŘ':value+=pt*.84
+        elif ch.isupper():value+=pt*.73
+        else:value+=pt*.61
+    return value
+
+def fit_line(text,width,pt=22):
+    text=' '.join(str(text or '').split())
+    if visual_width(text,pt)<=width:return text
+    tail='…';out=''
+    for ch in text:
+        if visual_width(out+ch+tail,pt)>width:break
+        out+=ch
+    return out.rstrip()+tail
+
+def title_lines(text,width=426,pt=23):
+    text=' '.join(str(text or '').split())
+    if visual_width(text,pt)<=width:return text,''
+    first=''
+    for ch in text:
+        if visual_width(first+ch,pt)>width:break
+        first+=ch
+    split=first.rfind(' ')
+    if split>0:first=first[:split]
+    return first.strip(),fit_line(text[len(first):].strip(),width,pt)
+
+def chip_width(label):
+    return max(86,min(CHIP_RIGHT-CHIP_LEFT,round(visual_width(label)+34)))
+
+def layout_chips(labels,selected,previous_offset=0):
+    if not labels:return 0,[],False,False
+    selected=max(0,min(int(selected),len(labels)-1));start=max(0,min(int(previous_offset),len(labels)-1))
+    if selected<start:start=selected
+    def visible_from(offset):
+        slots=[];x=CHIP_LEFT
+        for i in range(offset,min(len(labels),offset+MAX_VISIBLE)):
+            width=chip_width(labels[i])
+            if x+width>CHIP_RIGHT:break
+            slots.append((i,x,width));x+=width+CHIP_GAP
+        return slots
+    slots=visible_from(start)
+    while (not slots or selected>slots[-1][0]) and start<selected:
+        start+=1;slots=visible_from(start)
+    if not slots:start=selected;slots=visible_from(start)
+    end=slots[-1][0] if slots else start-1
+    return start,slots,start>0,end<len(labels)-1

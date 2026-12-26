@@ -1,0 +1,97 @@
+"""Public playlist by exact canonical ID, bounded anonymous pages only."""
+from dataclasses import dataclass,field
+from urllib.parse import urlsplit,parse_qs,urlencode
+from urllib.request import Request
+import json,re
+from .vendor import home_feed as h
+ID=re.compile(r'[A-Za-z0-9_-]{10,100}\Z')
+def playlist_id(value):
+    if not isinstance(value,str) or len(value)>512:raise ValueError('Invalid playlist')
+    value=value.strip()
+    if not ID.fullmatch(value):
+        p=urlsplit(value);q=parse_qs(p.query,max_num_fields=20)
+        if p.scheme!='https' or p.hostname not in ('www.youtube.com','youtube.com','m.youtube.com') or p.port not in (443,None) or p.username or p.password or p.fragment or p.path not in ('/playlist','/watch') or len(q.get('list',()))!=1:raise ValueError('Invalid public playlist URL')
+        value=q['list'][0]
+    if not ID.fullmatch(value):raise ValueError('Public playlist ID required')
+    return value
+@dataclass(frozen=True)
+class Cursor:
+    playlist_id:str
+    token:str=field(repr=False)
+    key:str=field(repr=False)
+    version:str
+    visitor:str=field(repr=False,default='')
+@dataclass(frozen=True)
+class PlaylistPage:
+    id:str
+    title:str
+    rows:tuple
+    cursor:object=field(default=None,repr=False)
+
+def _walk(data):
+    stack=[data];count=0
+    while stack and count<18000:
+        obj=stack.pop();count+=1
+        if isinstance(obj,dict):
+            yield obj;stack.extend(reversed([x for x in obj.values() if isinstance(x,(dict,list))]))
+        elif isinstance(obj,list):stack.extend(reversed([x for x in obj if isinstance(x,(dict,list))]))
+def _cursor(pid,token,config):
+    key,version,visitor=config.get('key',''),config.get('version',''),config.get('visitor','')
+    if not isinstance(token,str) or not 1<=len(token)<=3000 or any(ord(x)<33 or ord(x)>126 for x in token):return None
+    if not re.fullmatch(r'[A-Za-z0-9_-]{12,80}',key) or not re.fullmatch(r'[A-Za-z0-9._-]{4,80}',version) or len(visitor)>300 or not re.fullmatch(r'[A-Za-z0-9_%=-]*',visitor):return None
+    return Cursor(pid,token,key,version,visitor)
+def _entries(pid,contents):
+    rows=[];token='';seen=set()
+    for node in contents[:300]:
+        if not isinstance(node,dict):continue
+        r=node.get('playlistVideoRenderer')
+        if isinstance(r,dict):
+            vid=r.get('videoId');caption=h._rendered_text(r.get('title'));channel=h._rendered_text(r.get('shortBylineText'))
+            end=r.get('navigationEndpoint',{});watch=end.get('watchEndpoint',{}) if isinstance(end,dict) else {}
+            if not isinstance(watch,dict):continue
+            if watch.get('playlistId') not in (None,pid) or watch.get('videoId') not in (None,vid) or r.get('isPlayable') is False or not (r.get('isPlayable') is True or watch.get('videoId')==vid):continue
+            if not isinstance(vid,str) or not h.VIDEO_ID.fullmatch(vid) or not caption or vid in seen:continue
+            seen.add(vid);rows.append({'video_id':vid,'title':caption[:160],'channel':channel[:160] or 'YouTube','channel_id':h._public_channel_id(r.get('shortBylineText'))})
+        elif isinstance(node.get('continuationItemRenderer'),dict) and not token:
+            for sub in _walk(node['continuationItemRenderer']):
+                c=sub.get('continuationCommand') or sub.get('nextContinuationData')
+                if isinstance(c,dict):
+                    token=c.get('token') or c.get('continuation') or '';break
+    return tuple(rows),token
+
+def first(pid,opener,stop):
+    pid=playlist_id(pid)
+    if stop.is_set():raise ValueError('Cancelled')
+    url='https://www.youtube.com/playlist?'+urlencode({'list':pid});req=Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'text/html'})
+    r=opener(req,timeout=8)
+    try:raw=r.read(h.PUBLIC_MAX_HTML+1)
+    finally:r.close()
+    if stop.is_set() or len(raw)>h.PUBLIC_MAX_HTML:raise ValueError('Invalid public playlist')
+    html=raw.decode('utf-8','replace');data=h._initial_data(html);found=[];title='YouTube playlist'
+    for node in _walk(data):
+        renderer=node.get('playlistVideoListRenderer')
+        if isinstance(renderer,dict) and renderer.get('playlistId')==pid and isinstance(renderer.get('contents'),list):found.append(renderer['contents'])
+        header=node.get('playlistHeaderRenderer')
+        if isinstance(header,dict) and header.get('playlistId')==pid:title=h._rendered_text(header.get('title')) or title
+        meta=node.get('playlistMetadataRenderer')
+        if isinstance(meta,dict) and isinstance(meta.get('title'),str):title=meta['title'][:160]
+    if len(found)!=1:raise ValueError('Requested public playlist not confirmed')
+    rows,token=_entries(pid,found[0]);return PlaylistPage(pid,title[:160],rows,_cursor(pid,token,h._web_config(html)))
+
+def more(cursor,opener,stop):
+    if not isinstance(cursor,Cursor) or stop.is_set() or playlist_id(cursor.playlist_id)!=cursor.playlist_id or _cursor(cursor.playlist_id,cursor.token,{'key':cursor.key,'version':cursor.version,'visitor':cursor.visitor})!=cursor:raise ValueError('Invalid playlist page')
+    url='https://www.youtube.com/youtubei/v1/browse?'+urlencode({'prettyPrint':'false','key':cursor.key});payload={'context':{'client':{'clientName':'WEB','clientVersion':cursor.version}},'continuation':cursor.token};headers={'Content-Type':'application/json','Accept':'application/json','Origin':'https://www.youtube.com','User-Agent':'Mozilla/5.0'}
+    if cursor.visitor:headers['X-Goog-Visitor-Id']=cursor.visitor
+    r=opener(Request(url,data=json.dumps(payload).encode(),headers=headers),timeout=8)
+    try:raw=r.read(h.PUBLIC_MAX_HTML+1)
+    finally:r.close()
+    if stop.is_set() or len(raw)>h.PUBLIC_MAX_HTML:raise ValueError('Invalid playlist response')
+    data=json.loads(raw);found=[]
+    if not isinstance(data,dict):raise ValueError('Invalid playlist response')
+    for k in ('onResponseReceivedActions','onResponseReceivedEndpoints','onResponseReceivedCommands'):
+        for node in data.get(k,[]) if isinstance(data.get(k),list) else []:
+            action=node.get('appendContinuationItemsAction') if isinstance(node,dict) else None
+            if isinstance(action,dict) and isinstance(action.get('continuationItems'),list):found.append(action['continuationItems'])
+    if len(found)!=1:raise ValueError('Playlist continuation not confirmed')
+    rows,token=_entries(cursor.playlist_id,found[0]);nxt=_cursor(cursor.playlist_id,token,{'key':cursor.key,'version':cursor.version,'visitor':cursor.visitor}) if token!=cursor.token else None
+    return PlaylistPage(cursor.playlist_id,'YouTube playlist',rows,nxt)

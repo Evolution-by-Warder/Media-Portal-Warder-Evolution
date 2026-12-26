@@ -1,0 +1,197 @@
+{
+  "ct:ct1": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "ČT1",
+    "refs": [
+      "1:0:19:1F41:CA1:3:EB0000:0:0:0:",
+      "1:0:19:1F47:CA1:3:EB0000:0:0:0:",
+      "1:0:19:1F48:CA1:3:EB0000:0:0:0:",
+      "1:0:19:1F4A:CA1:3:EB0000:0:0:0:",
+      "1:0:19:1F4C:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F41:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F47:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F48:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F4A:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F4C:CA1:3:EB0000:0:0:0:"
+    ],
+    "sha256": "eb449d814ea85396cf03b7de421c8401cd479c281ff992ed491dbc87108b08ba",
+    "source": "1_0_19_1F41_CA1_3_EB0000_0_0_0.png"
+  },
+  "ct:ct2": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "ČT2",
+    "refs": [
+      "1:0:19:1F42:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F42:CA1:3:EB0000:0:0:0:"
+    ],
+    "sha256": "c64d04ee775d02e3f5828b7663ea33a0e263b930d5d33aef6b40f4208843dde5",
+    "source": "1_0_19_1F42_CA1_3_EB0000_0_0_0.png"
+  },
+  "ct:decko": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "ČT :D / art",
+    "refs": [
+      "1:0:19:1F45:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F45:CA1:3:EB0000:0:0:0:"
+    ],
+    "sha256": "2479906328817464c2a4e4a7be9a4e83a67326105932fa77627c60d8cb946bca",
+    "source": "1_0_19_1F45_CA1_3_EB0000_0_0_0.png"
+  },
+  "ct:sport": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "ČT sport",
+    "refs": [
+      "1:0:19:1F44:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F44:CA1:3:EB0000:0:0:0:"
+    ],
+    "sha256": "111b0bce533ae8fd1ff06416caf363764c5cf76e60156bcc043454739dcf3ad0",
+    "source": "1_0_19_1F44_CA1_3_EB0000_0_0_0.png"
+  },
+  "cz:ockostar": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "Óčko Star",
+    "refs": [
+      "1:0:16:309:C94:3:EB0000:0:0:0:",
+      "1:0:1:309:C94:3:EB0000:0:0:0:"
+    ],
+    "sha256": "6329638b9a504953b25b78e74171f30b0a75a044a0c22e99570bf50dcaa2317c",
+    "source": "1_0_16_309_C94_3_EB0000_0_0_0.png"
+  },
+  "cz:retromusic": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "Retro Music Television",
+    "refs": [
+      "1:0:16:3C3A:C90:3:EB0000:0:0:0:",
+      "1:0:1:3C3A:C90:3:EB0000:0:0:0:"
+    ],
+    "sha256": "0c7a4ad662a71543ae784ecbc6ac7d4e5c4bc7a76b84d40da839443ec33cdc99",
+    "source": "1_0_16_3C3A_C90_3_EB0000_0_0_0.png"
+  },
+  "iptv:tvlux.sk": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Slovensko",
+    "name": "TV Lux",
+    "refs": [
+      "1:0:19:1F4E:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F4E:CA1:3:EB0000:0:0:0:"
+    ],
+    "sha256": "bf46a14379f371db06a1ce15b47314e3bff62f8cb606038628755c0e93897c6f",
+    "source": "1_0_19_1F4E_CA1_3_EB0000_0_0_0.png"
+  },
+  "sk:osem": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Slovensko",
+    "name": "TV Osem",
+    "refs": [
+      "1:0:16:5318:C96:3:EB0000:0:0:0:",
+      "1:0:1:5318:C96:3:EB0000:0:0:0:"
+    ],
+    "sha256": "b0f744945100b31623bf667c26b0fa9b421c14b5afd13d09e8b205b6d558d3a5",
+    "source": "1_0_16_5318_C96_3_EB0000_0_0_0.png"
+  },
+  "stvr:24": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Slovensko",
+    "name": "STVR :24",
+    "refs": [
+      "1:0:19:3C3E:C90:3:EB0000:0:0:0:",
+      "1:0:1:3C3E:C90:3:EB0000:0:0:0:"
+    ],
+    "sha256": "51415ab7649be854482e6638363437e62da9c9ba87282dd2e5db202df9be58b7",
+    "source": "1_0_19_3C3E_C90_3_EB0000_0_0_0.png"
+  },
+  "stvr:dvojka": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Slovensko",
+    "name": "STVR Dvojka",
+    "refs": [
+      "1:0:19:3C3D:C90:3:EB0000:0:0:0:",
+      "1:0:1:3C3D:C90:3:EB0000:0:0:0:"
+    ],
+    "sha256": "0f11ae7d4237d883966005205a4751442b1a38f100d1a6bb626ab82d3bb28044",
+    "source": "1_0_19_3C3D_C90_3_EB0000_0_0_0.png"
+  },
+  "stvr:jednotka": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Slovensko",
+    "name": "STVR Jednotka",
+    "refs": [
+      "1:0:19:3C3C:C90:3:EB0000:0:0:0:",
+      "1:0:1:3C3C:C90:3:EB0000:0:0:0:"
+    ],
+    "sha256": "5b34e24644be600f647500df569c611ff955eeaff47ba53ebdce08511dd1864d",
+    "source": "1_0_19_3C3C_C90_3_EB0000_0_0_0.png"
+  },
+  "stvr:sport": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Slovensko",
+    "name": "STVR Šport",
+    "refs": [
+      "1:0:19:3C3F:C90:3:EB0000:0:0:0:",
+      "1:0:1:3C3F:C90:3:EB0000:0:0:0:"
+    ],
+    "sha256": "c809a815a3d502158dcf53a0b8314f30ce2ba5af4a6ef21bd8dd0369e35f1b01",
+    "source": "1_0_19_3C3F_C90_3_EB0000_0_0_0.png"
+  },
+  "tvg:cz:4dofz9kyxadzca": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "Barrandov Krimi",
+    "refs": [
+      "1:0:16:31E:C94:3:EB0000:0:0:0:",
+      "1:0:1:31E:C94:3:EB0000:0:0:0:"
+    ],
+    "sha256": "4f96117d65abbf5e6bf574362854128e8852c32a8ee93122b8f84c1112eb96ac",
+    "source": "1_0_16_31E_C94_3_EB0000_0_0_0.png"
+  },
+  "tvg:cz:bidi8yaoxl4vbi": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "ČT24",
+    "refs": [
+      "1:0:19:1F43:CA1:3:EB0000:0:0:0:",
+      "1:0:1:1F43:CA1:3:EB0000:0:0:0:"
+    ],
+    "sha256": "9a96d8e75ae76410f12f76c6a1d795c032aca5ccace37126f4bf4f0e64fa62ff",
+    "source": "1_0_19_1F43_CA1_3_EB0000_0_0_0.png"
+  },
+  "tvg:sk:xy2h7qjz7lry45": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Slovensko",
+    "name": "Senzi",
+    "refs": [
+      "1:0:16:36F1:C8C:3:EB0000:0:0:0:",
+      "1:0:1:36F1:C8C:3:EB0000:0:0:0:"
+    ],
+    "sha256": "567409198f491030e4e189127dc8137cfc422a81180b62c771a54b6945100d82",
+    "source": "1_0_16_36F1_C8C_3_EB0000_0_0_0.png"
+  },
+  "web:cnn-prima-news": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Česko",
+    "name": "CNN Prima NEWS",
+    "refs": [
+      "1:0:19:36FF:C8C:3:EB0000:0:0:0:",
+      "1:0:1:36FF:C8C:3:EB0000:0:0:0:"
+    ],
+    "sha256": "27cbaf1c16b0d6b88bfb87e74f618a0fe26398267114bf8dd306e6a7a8094ce3",
+    "source": "1_0_19_36FF_C8C_3_EB0000_0_0_0.png"
+  },
+  "web:ta3": {
+    "archive_sha256": "0f009c8ab6e8bc996b2eb48fa3c0d78f1487ef4f53fa560b60de355c1eca99ab",
+    "country": "Slovensko",
+    "name": "TA3",
+    "refs": [
+      "1:0:19:1328:CA2:3:EB0000:0:0:0:",
+      "1:0:1:1328:CA2:3:EB0000:0:0:0:"
+    ],
+    "sha256": "73d5f070325119a000f62365c0f23bd0165865be58f8ee0916220f253845a561",
+    "source": "1_0_19_1328_CA2_3_EB0000_0_0_0.png"
+  }
+}

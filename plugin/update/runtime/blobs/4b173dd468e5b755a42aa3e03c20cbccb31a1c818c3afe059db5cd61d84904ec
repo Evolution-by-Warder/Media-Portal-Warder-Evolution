@@ -1,0 +1,23 @@
+"""Original pinned public socket and hostname checks from Radio 0.2.27."""
+import ipaddress,socket,re
+from urllib.parse import urlsplit
+from .model import stream_url
+
+def public_connection(host,port,timeout):
+    for family,kind,protocol,_,endpoint in socket.getaddrinfo(host,port,type=socket.SOCK_STREAM):
+        address=ipaddress.ip_address(endpoint[0]);address=getattr(address,'ipv4_mapped',None) or address
+        if not address.is_global or address.is_multicast:continue
+        connection=socket.socket(family,kind,protocol)
+        try:connection.settimeout(timeout);connection.connect(endpoint);return connection
+        except OSError:connection.close()
+    raise OSError('No reachable public host')
+
+def public_domain(url):
+    try:
+        host=urlsplit(stream_url(url)).hostname
+        if not host:return ''
+        host=host.encode('idna').decode('ascii').lower().removeprefix('www.')
+        if len(host)>240 or '.' not in host or not re.fullmatch(r'[a-z0-9.-]+',host) or host.endswith(('.local','.localhost','.internal','.test')):return ''
+        try:ipaddress.ip_address(host);return ''
+        except ValueError:return host
+    except (ValueError,UnicodeError):return ''

@@ -1,0 +1,69 @@
+"""Compact native Warder station list over the current video. No hover tuning."""
+from .portal_locale import tr as _portal_tr,key_hint,count_text
+from html import escape
+from pathlib import Path
+from threading import Event
+from Components.ActionMap import ActionMap
+from Components.Label import Label
+from Screens.Screen import Screen
+from enigma import eTimer,getDesktop
+from .engine import Worker,Reply
+from .layout import PortalList
+from .model import PlaybackSelection,Action
+
+def radio_browse_skin(width,height):
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f)
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    root=Path(__file__).parent/'ui';suffix='fhd' if width>=1600 else 'hd';rh=n(86)
+    out=['<screen name="WarderRadioPlayerBrowse" position="%d,%d" size="%d,%d" flags="wfNoBorder" backgroundColor="#ff000000" transparent="1" zPosition="20">'%((width-n(801))//2,(height-n(844))//2,n(801),n(860))]
+    def label(k,x,y,w,h,font,color='#eeeeee',align='left'):
+        out.append('<widget name="%s" %s font="Regular;%d" foregroundColor="%s" halign="%s" valign="center" transparent="1" zPosition="3" noWrap="1" />'%(k,g(x,y,w,h),n(font),color,align))
+    out.append('<ePixmap pixmap="%s" %s alphatest="blend" zPosition="1" scale="1" />'%(escape(str(root/('glass-panel-801-'+suffix+'.png')),quote=True),g(0,0,801,794)))
+    label('heading',22,8,565,52,31);label('count',587,8,190,52,22,'#d8c394','right')
+    geom='position="%d,%d" size="%d,%d"'%(n(16),n(78),n(769),8*rh)
+    out.append('<widget name="menu" %s scrollbarMode="showOnDemand" scrollbarWidth="%d" scrollbarRadius="%d" scrollbarForegroundColor="#b89b56" scrollbarBackgroundColor="#211d16" scrollbarBorderColor="#574a30" scrollbarBorderWidth="1" transparent="1" backgroundColor="#080808" backgroundColorSelected="#080808" foregroundColor="#eeeeee" foregroundColorSelected="#ffffff" selectionPixmap="%s" zPosition="2" />'%(geom,max(6,n(12)),max(3,n(6)),escape(str(root/('selected-'+suffix+'.png')),quote=True)))
+    out.append('<eLabel %s backgroundColor="#b89b56" zPosition="1" />'%g(8,804,785,2))
+    out.append('<ePixmap pixmap="%s" %s alphatest="blend" zPosition="2" scale="1" />'%(escape(str(root/('browse-footer-'+suffix+'.png')),quote=True),g(20,816,761,44)))
+    label('keys',24,821,753,34,21,'#d8c394','center')
+    return ''.join(out)+'</screen>',rh,f
+
+class RadioPlayerBrowse(Screen):
+    def __init__(self,session,selection):
+        d=getDesktop(0).size();self.skin,rh,f=radio_browse_skin(d.width(),d.height());Screen.__init__(self,session)
+        self.selection=selection;self.worker=Worker();self.pending=None;self.closing=False
+        self['menu']=PortalList(rh,f)
+        for k in ('heading','count','keys'):self[k]=Label('')
+        self['heading'].setText(selection.heading);self.draw()
+        self['actions']=ActionMap(['OkCancelActions','DirectionActions','NavigationActions','ColorActions'],{'ok':self.choose,'cancel':self.close,'red':self.close,'green':self.choose,'up':self['menu'].up,'down':self['menu'].down,'pageUp':lambda:self['menu'].page_move(-1),'pageDown':lambda:self['menu'].page_move(1),'chplus':lambda:self['menu'].page_move(-1),'chminus':lambda:self['menu'].page_move(1)},-5)
+        self.timer=eTimer();self.timer.callback.append(self.poll);self.onLayoutFinish.append(self.opened);self.onClose.append(self.teardown)
+    def draw(self):
+        self['menu'].set_rows(self.selection.rows)
+        count=sum(not i.id.startswith('next:') for i in self.selection.rows)
+        self['count'].setText(count_text(str(count)+' staníc'));self['keys'].setText(key_hint('↑ ↓ Zoznam    CH+/− Strana    OK Prehrať    EXIT Späť'))
+    def opened(self):
+        self.move(next(i for i,row in enumerate(self.selection.rows) if row.id==self.selection.selected_id));self.timer.start(100,False)
+    def move(self,index):
+        fn=getattr(self['menu'],'moveToIndex',None) or getattr(self['menu'],'move',None)
+        if callable(fn):fn(index)
+    def choose(self):
+        if self.pending is not None:return
+        i=self['menu'].getSelectedIndex();rows=self.selection.rows
+        if not isinstance(i,int) or not 0<=i<len(rows):return
+        row=rows[i]
+        if not row.enabled:return
+        if row.id.startswith('next:') and self.selection.more:
+            self.more_index=i;load=self.selection.more;self['keys'].setText(_portal_tr('Načítavam ďalšie stanice…'))
+            self.pending=self.worker.submit(lambda gen,stop:Reply(gen,'more',load(stop)));return
+        if row.id==self.selection.selected_id:self.close();return
+        try:
+            result=self.selection.load(row.id,Event())
+            if isinstance(result,Action) and (result.payload.public or result.payload.user_supplied) and result.payload.media_type=='audio':self.close(result)
+        except Exception:self['keys'].setText(_portal_tr('Stanicu sa nepodarilo vybrať'))
+    def poll(self):
+        if self.closing:return
+        r=self.worker.poll()
+        if not r or r.gen!=self.pending:return
+        self.pending=None
+        if r.error or not isinstance(r.page,PlaybackSelection):self['keys'].setText(_portal_tr('Ďalšie stanice sa nepodarilo načítať'));return
+        self.selection=r.page;self.draw();self.move(min(self.more_index,len(self.selection.rows)-1))
+    def teardown(self):self.closing=True;self.timer.stop();self.worker.stop()

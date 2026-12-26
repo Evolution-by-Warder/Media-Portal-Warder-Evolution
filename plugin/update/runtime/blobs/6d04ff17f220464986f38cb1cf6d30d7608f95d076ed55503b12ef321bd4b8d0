@@ -1,0 +1,64 @@
+"""Radio menu views using the original metadata functions; no media requests."""
+from .portal_locale import tr as _portal_tr,key_hint
+from pathlib import Path
+from html import escape
+from threading import Event
+import os,re,stat,platform,shutil
+from .engine import Worker,Reply
+from .radio_text_view import NativeText,native_lines
+
+def clear_logo_cache():
+    from .radio_adapter.station_logos import clear_failures
+    clear_failures()
+    p=Path(os.path.realpath('/tmp'))/'warder-media-radio-logos'
+    if not p.exists():return 0
+    st=p.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o700:raise ValueError('Unsafe logo cache')
+    count=0
+    for f in p.iterdir():
+        if re.fullmatch(r'[0-9a-f]{64}\.(?:jpg|png)',f.name) and not f.is_symlink() and f.is_file():f.unlink();count+=1
+    return count
+
+def diagnostics(bg,rec):
+    from .video_capabilities import dash_available
+    root=Path(os.path.realpath('/media/hdd'));mounted=root!=Path('/') and os.path.ismount(root)
+    lines=['Python: '+platform.python_version(),'Architektúra: '+platform.machine(),'5002: '+('áno' if dash_available() else 'nie'),'Streamripper: '+('áno' if shutil.which('streamripper') else 'nie'),'Disk: '+('pripojený' if mounted else 'nepripojený')]
+    if mounted:
+        try:lines.append('Voľné miesto: %.2f GB'%(shutil.disk_usage(root).free/1e9))
+        except OSError:pass
+    if bg and bg.action:
+        lines.append('Stanica: '+bg.action.title);lines.append('Prehrávanie: '+('aktívne' if bg.confirmed else 'nepotvrdené'))
+        if bg.view:lines.append('Formát: '+bg.view.quality)
+    if rec:lines.append('Rekordér: '+rec.snapshot().phase)
+    return lines
+
+def text_skin(width,height):
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f);root=Path(__file__).parent/'ui';suffix='fhd' if width>=1600 else 'hd'
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    def label(name,x,y,w,h,font):return '<widget name="%s" %s font="Regular;%d" foregroundColor="#e8e8e8" transparent="1" zPosition="2" />'%(name,g(x,y,w,h),n(font))
+    return ('<screen name="WarderRadioDetails" position="center,center" size="%d,%d" flags="wfNoBorder" backgroundColor="#000000">'%(n(1920),n(1080))+ '<ePixmap pixmap="%s" %s zPosition="0" scale="1" />'%(escape(str(root/('warder-portal-header-'+suffix+'.png')),quote=True),g(0,0,1920,152))+'<ePixmap pixmap="%s" %s zPosition="0" scale="1" />'%(escape(str(root/('glass-panel-1824-'+suffix+'.png')),quote=True),g(48,162,1824,794))+label('heading',75,174,1752,60,32)+native_lines(g,n)+label('status',80,901,1755,40,22)+'<eLabel %s backgroundColor="#b89b56" zPosition="1" />'%g(48,979,1824,2)+'</screen>')
+
+def open_details(session,heading,lines,lookup=None,guard=lambda:True):
+    from Screens.Screen import Screen
+    from Components.ActionMap import ActionMap
+    from Components.Label import Label
+    from enigma import eTimer,getDesktop
+    class DetailScreen(Screen):
+        def __init__(self,session):
+            d=getDesktop(0).size();self.skin=text_skin(d.width(),d.height());Screen.__init__(self,session)
+            self['heading']=Label(heading);self.body=NativeText(self);self.body.set_lines(lines);self['status']=Label(_portal_tr('Načítavam…') if lookup else key_hint('EXIT • Späť'));self.worker=Worker() if lookup else None
+            self['actions']=ActionMap(['OkCancelActions','DirectionActions','ColorActions','NavigationActions'],{'ok':self.close,'cancel':self.close,'red':self.close,'up':lambda:self.body.step(-1),'down':lambda:self.body.step(1),'pageUp':lambda:self.body.page(-1),'pageDown':lambda:self.body.page(1)},-5)
+            if self.worker:
+                self.worker.submit(lambda gen,stop:Reply(gen,'metadata',tuple(lookup()) if not stop.is_set() else ()))
+                self.timer=eTimer();self.timer.callback.append(self.poll);self.timer.start(250,False)
+            self.onClose.append(self.teardown)
+        def poll(self):
+            if self.worker is None:return
+            if not guard():self['status'].setText(_portal_tr('Podrobnosti už nie sú aktuálne'));self.teardown();return
+            reply=self.worker.poll()
+            if reply is None:return
+            extra=tuple(str(x) for x in (reply.page or ()) if isinstance(x,str)) if not reply.error else ()
+            self.body.set_lines(tuple(lines)+('',)+extra);self['status'].setText(key_hint('EXIT • Späť • ↑ ↓ Posúvanie') if extra else _portal_tr('Podrobnosti sa nepodarilo načítať') if reply.error else _portal_tr('Zdroj nemá ďalšie podrobnosti'));self.teardown()
+        def teardown(self):
+            if self.worker:self.timer.stop();self.worker.stop();self.worker=None
+    return session.open(DetailScreen)

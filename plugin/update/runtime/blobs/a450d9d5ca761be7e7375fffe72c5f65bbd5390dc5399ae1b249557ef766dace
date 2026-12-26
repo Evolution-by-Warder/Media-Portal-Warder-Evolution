@@ -1,0 +1,204 @@
+"""Resolve a broadcaster's public YouTube live embed through the bundled Warder worker."""
+from html.parser import HTMLParser
+import json
+import re
+from urllib.parse import parse_qs
+from .preview_hls import PublicFetch, checked_url, lines_for, variants
+from .stvr import OffAir
+from .youtube_worker import extract_candidates
+
+VIDEO = re.compile(r"/embed/([A-Za-z0-9_-]{11})/?$")
+ID = re.compile(r"[A-Za-z0-9_-]{11}$")
+CHANNEL = re.compile(r"UC[A-Za-z0-9_-]{22}$")
+YOUTUBE_HOSTS = frozenset(("www.youtube.com","youtube.com","www.youtube-nocookie.com"))
+BUILTIN = {
+    "id":"youtube:tv-nitricka","name":"TV Nitrička","page":"https://tvnitricka.sk/",
+    "country":"Slovensko","language":"Slovenčina","language_code":"SK",
+    "category":"Regionálne","badge":"NTR"
+}
+
+
+def source_meta(item):
+    if not isinstance(item,dict):
+        raise ValueError("Invalid live YouTube source")
+    page=item.get("page")
+    checked_url(page)
+    return page
+
+
+def youtube_page(row):
+    return row[3].get("youtube_page") if len(row)>3 else None
+
+
+def youtube_expected(row):
+    return row[3].get("youtube_expected") if len(row)>3 else None
+
+
+def youtube_ref(raw, *, watch=False):
+    if not isinstance(raw,str): return None
+    if raw.startswith("//"): raw="https:"+raw
+    try: p=checked_url(raw)
+    except ValueError: return None
+    if watch and p.hostname=="youtu.be" and ID.fullmatch(p.path.strip("/")):
+        return ("video",p.path.strip("/"))
+    if p.hostname not in YOUTUBE_HOSTS: return None
+    if (m:=VIDEO.fullmatch(p.path)) and m[1]!="live_stream":
+        return ("video",m[1])
+    if p.path.rstrip("/")=="/embed/live_stream":
+        value=parse_qs(p.query).get("channel",[])
+        if len(value)==1 and CHANNEL.fullmatch(value[0]): return ("channel",value[0])
+    if (m:=re.fullmatch(r"/channel/(UC[A-Za-z0-9_-]{22})/live/?",p.path)):
+        return ("channel",m[1])
+    if (m:=re.fullmatch(r"/live/([A-Za-z0-9_-]{11})/?",p.path)):
+        return ("video",m[1])
+    if watch and p.path=="/watch":
+        value=parse_qs(p.query).get("v",[])
+        if len(value)==1 and ID.fullmatch(value[0]): return ("video",value[0])
+    return None
+
+
+class EmbedParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.refs=set()
+        self.watch_links=set()
+
+    def handle_starttag(self,tag,attrs):
+        attrs=dict(attrs)
+        if tag=="iframe":
+            for key in ("src","data-src","data-lazy-src"):
+                ref=youtube_ref(attrs.get(key))
+                if ref: self.refs.add(ref)
+        elif tag=="a":
+            href=attrs.get("href")
+            ref=youtube_ref(href)
+            if ref: self.refs.add(ref)
+            elif (ref:=youtube_ref(href,watch=True)): self.watch_links.add(ref)
+        # 4media/TIP broadcaster player, e.g. Telewizja Olsztyn.
+        if ("tipplayer_box" in (attrs.get("class") or "").split()
+                and len(attrs.get("data-settings") or "")<=32768):
+            try: data=json.loads(attrs.get("data-settings") or "")
+            except ValueError: return
+            if (isinstance(data,dict) and data.get("filetype")=="youtube"
+                    and data.get("isYouTube") is True
+                    and (ref:=youtube_ref(data.get("file"),watch=True))
+                    and ref==("video", data.get("youTubeId"))):
+                self.refs.add(ref)
+
+
+def source_ref(html, expected=None):
+    parser=EmbedParser()
+    parser.feed(html.decode("utf-8",errors="replace") if isinstance(html,bytes) else html)
+    parser.close()
+    if expected is not None:
+        if expected not in parser.refs | parser.watch_links:
+            raise OffAir("Expected broadcaster player is not available")
+        return expected
+    if not parser.refs:
+        raise OffAir("Broadcaster page has no YouTube live player")
+    if len(parser.refs)!=1:
+        raise ValueError("Ambiguous broadcaster player")
+    return next(iter(parser.refs))
+
+
+def video_id(html):
+    kind,value=source_ref(html)
+    if kind!="video": raise ValueError("Channel address requires live lookup")
+    return value
+
+
+def channel_video(channel,stop,fetch=None):
+    if not CHANNEL.fullmatch(channel): raise ValueError("Invalid public YouTube channel")
+    fetch=fetch or PublicFetch(host_allowed=lambda host:host in YOUTUBE_HOSTS)
+    url="https://www.youtube.com/channel/"+channel+"/live"
+    effective,raw=fetch(url,2*1024*1024,stop)
+    if checked_url(effective).hostname not in YOUTUBE_HOSTS:
+        raise ValueError("Unexpected YouTube redirect")
+    body=raw.decode("utf-8",errors="replace")
+    decoder=json.JSONDecoder()
+    for m in list(re.finditer(r"ytInitialPlayerResponse\s*=\s*(?=\{)",body))[:4]:
+        try: data,_=decoder.raw_decode(body,m.end())
+        except ValueError: continue
+        if not isinstance(data,dict):continue
+        info=data.get("videoDetails") or {}
+        if not isinstance(info,dict) or info.get("channelId")!=channel:
+            continue
+        video=info.get("videoId")
+        if isinstance(video,str) and ID.fullmatch(video) and info.get("isLive") is True:
+            return video
+    raise OffAir("No verified current YouTube live video for the channel")
+
+
+def google_media(host):
+    return host=="googlevideo.com" or host.endswith(".googlevideo.com")
+
+
+def active_playlist(effective,raw,fetch,stop):
+    lines=lines_for(raw)
+    if any(l.startswith("#EXT-X-STREAM-INF:") for l in lines):
+        choices=variants(effective,lines)
+        if not choices:
+            raise ValueError("No compatible live rendition")
+        last_error=None
+        for url in choices:
+            try:
+                if not google_media(checked_url(url).hostname):
+                    raise ValueError("Unexpected YouTube stream origin")
+                _,child=fetch(url,262144,stop)
+                return active_media(lines_for(child))
+            except OffAir:
+                raise
+            except (OSError,ValueError) as error:
+                last_error=error
+                if stop.is_set():
+                    break
+        raise ValueError("Cannot verify YouTube live rendition") from last_error
+    return active_media(lines)
+
+
+def active_media(lines):
+    if any(x.startswith(("#EXT-X-SESSION-KEY:","#EXT-X-KEY:")) and "METHOD=NONE" not in x for x in lines):
+        raise ValueError("Encrypted YouTube rendition is not supported")
+    if "#EXT-X-ENDLIST" in lines or "#EXT-X-PLAYLIST-TYPE:VOD" in lines:
+        raise OffAir("Broadcast has ended")
+    if not any(x.startswith("#EXTINF:") for x in lines):
+        raise ValueError("No live video segments")
+    return True
+
+
+def resolve_stream(page,stop,*,expected=None,page_fetch=None,extract=None,media_fetch=None,channel_fetch=None):
+    if stop.is_set():
+        raise InterruptedError()
+    extract=extract or extract_candidates
+
+    host=checked_url(page).hostname
+    direct=youtube_ref(page)
+    if direct is not None:
+        if expected != direct or direct[0] != "video":
+            raise OffAir("Expected direct live video does not match")
+        kind,value=direct
+    else:
+        page_fetch=page_fetch or PublicFetch(host_allowed=lambda h: h == host)
+        _,html=page_fetch(page,1024*1024,stop)
+        if stop.is_set():
+            raise InterruptedError()
+        kind,value=source_ref(html,expected)
+    vid=channel_video(value,stop,channel_fetch) if kind=="channel" else value
+    entries=extract(vid,quality="720",dash=False)
+    if stop.is_set():
+        raise InterruptedError()
+    media_fetch=media_fetch or PublicFetch(host_allowed=google_media)
+    for row in entries:
+        url=row["url"]
+        if row.get("service_type")!=4097:
+            continue
+        p=checked_url(url)
+        if not google_media(p.hostname) or not (
+                "/manifest/hls" in p.path.lower() or p.path.lower().endswith(".m3u8")):
+            continue
+        effective,raw=media_fetch(url,262144,stop)
+        if stop.is_set():
+            raise InterruptedError()
+        if active_playlist(effective,raw,media_fetch,stop):
+            return url
+    raise OffAir("No live HLS source")

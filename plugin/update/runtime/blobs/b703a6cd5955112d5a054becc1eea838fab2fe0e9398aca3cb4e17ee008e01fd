@@ -1,0 +1,122 @@
+"""Private loopback MPD adapter for public, unencrypted ČT broadcasts."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import re
+from threading import Event, Lock, Thread
+from time import monotonic
+from urllib.parse import urljoin
+from uuid import uuid4
+from xml.etree import ElementTree as ET
+
+from .preview_hls import PublicFetch, checked_url
+
+NS="urn:mpeg:dash:schema:mpd:2011"
+TAG="{"+NS+"}"
+HOST=re.compile(r"ivys-[a-z0-9-]+\.(?:o2-tv|o2tv)\.cz\Z")
+MAX_MPD=512*1024
+
+def _public(url):
+    x=checked_url(url)
+    if not HOST.fullmatch(x.hostname or ""):
+        raise ValueError("Unexpected ČT DASH origin")
+    return url
+
+def prepare_mpd(raw,effective,local):
+    _public(effective)
+    if len(raw)>MAX_MPD or re.search(br'<!\s*(?:DOCTYPE|ENTITY)',raw,re.I):
+        raise ValueError("Unexpected ČT manifest document")
+    root=ET.fromstring(raw)
+    if root.tag!=TAG+"MPD":
+        raise ValueError("Expected a DASH manifest")
+    for e in root.iter():
+        if e.tag.rsplit("}",1)[-1] in ("ContentProtection","pssh"):
+            raise ValueError("Protected ČT manifest")
+        if any(k.startswith("{http://www.w3.org/1999/xlink}") for k in e.attrib):
+            raise ValueError("External manifest references are unsupported")
+    bases=root.findall(TAG+"BaseURL")
+    if not bases:
+        base=ET.Element(TAG+"BaseURL"); base.text=_public(urljoin(effective,"./"))
+        root.insert(0,base)
+        bases=[base]
+    else:
+        for base in bases:
+            base.text=_public(urljoin(effective,(base.text or "").strip()))
+    for base in root.iter(TAG+"BaseURL"):
+        val=(base.text or "").strip()
+        if not val or any(ord(c)<32 for c in val) or "\\" in val:
+            raise ValueError("Invalid ČT media base")
+        for parent in bases:
+            _public(urljoin(parent.text,val))
+    # Keep one representative HD video stream when there are compatible choices.
+    # Do not edit audio, subtitle, timeline, or video segments.
+    accepted=0
+    for aset in root.iter(TAG+"AdaptationSet"):
+        if aset.get("contentType")!="video" and not aset.get("mimeType","").startswith("video/"):
+            continue
+        reps=aset.findall(TAG+"Representation")
+        levels=[]
+        for r in reps:
+            try: levels.append((int(r.get("height",0)),int(r.get("bandwidth",0)),r))
+            except (TypeError,ValueError): continue
+        candidates=[x for x in levels if 0<x[0]<=1080]
+        if candidates:
+            selected=max(candidates,key=lambda x:(x[0],x[1]))[2]
+            for r in reps:
+                if r is not selected: aset.remove(r)
+        accepted+=len(aset.findall(TAG+"Representation"))
+    if not accepted:
+        raise ValueError("ČT manifest has no video track")
+    for loc in root.findall(TAG+"Location"):
+        root.remove(loc)
+    if root.get("type")=="dynamic":
+        location=ET.Element(TAG+"Location"); location.text=local
+        root.insert(len(bases),location)
+    ET.register_namespace("",NS)
+    return ET.tostring(root, encoding="utf-8",xml_declaration=True)
+
+class LocalDash:
+    def __init__(self,uri,fetch=None):
+        self.uri=_public(uri)
+        self.fetch=fetch or PublicFetch(host_allowed=lambda h:bool(HOST.fullmatch(h)))
+        self.stop=Event()
+        self.lock=Lock()
+        self.last=0
+        self.cached=None
+        route="/ct-"+uuid4().hex+".mpd"
+        owner=self
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args): pass
+            def handle_manifest(self,head=False):
+                if self.path!=route or owner.stop.is_set():
+                    self.send_error(404); return
+                try:
+                    data=owner.body()
+                except Exception:
+                    self.send_error(502); return
+                self.send_response(200)
+                self.send_header("Content-Type","application/dash+xml")
+                self.send_header("Content-Length",str(len(data)))
+                self.send_header("Cache-Control","no-store")
+                self.end_headers()
+                if not head: self.wfile.write(data)
+            def do_GET(self): self.handle_manifest()
+            def do_HEAD(self): self.handle_manifest(True)
+        self.server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+        self.url="http://127.0.0.1:%d%s"%(self.server.server_port,route)
+        Thread(target=lambda:self.server.serve_forever(poll_interval=0.15),daemon=True).start()
+
+    def body(self):
+        with self.lock:
+            if self.cached is not None and monotonic()-self.last<1:
+                return self.cached
+            effective,raw=self.fetch(self.uri,MAX_MPD,self.stop)
+            self.cached=prepare_mpd(raw,effective,self.url)
+            self.last=monotonic()
+            return self.cached
+
+    def close(self):
+        if not self.stop.is_set():
+            self.stop.set()
+            def close_server():
+                self.server.shutdown()
+                self.server.server_close()
+            Thread(target=close_server,daemon=True).start()

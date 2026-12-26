@@ -1,0 +1,19 @@
+"""Non-graphical player mode selection from Warder YouTube's native player."""
+import shutil,os
+
+def service_player_available(mode):
+    if mode not in ('gst','exte'):return False
+    base='/usr/lib/enigma2/python/Plugins/SystemPlugins/ServiceApp'
+    installed=any(os.path.isfile(os.path.join(base,f)) for f in ('plugin.py','plugin.pyc','plugin.pyo')) and os.path.isfile(os.path.join(base,'serviceapp.so'))
+    try:
+        import enigma
+        kind=5001 if mode=='gst' else 5002;center=enigma.eServiceCenter.getInstance()
+        registered=bool(center is not None and center.info(enigma.eServiceReference(kind,0,'https://www.youtube.com/')) is not None)
+    except (ImportError,AttributeError,RuntimeError,TypeError,OSError):registered=False
+    return bool(installed or registered) if mode=='gst' else bool(shutil.which('exteplayer3')) and bool(installed or registered)
+
+def prepare_player_streams(candidates,mode='auto'):
+    if mode not in ('gst','exte') or not service_player_available(mode):return candidates
+    kind=5001 if mode=='gst' else 5002
+    from ..bundled import Candidate
+    return tuple(Candidate(url,kind if service==4097 and '&suburi=' not in url else service,getattr(candidate,'tracks',()),getattr(candidate,'audio_id','')) for candidate in candidates for url,service in (candidate,))

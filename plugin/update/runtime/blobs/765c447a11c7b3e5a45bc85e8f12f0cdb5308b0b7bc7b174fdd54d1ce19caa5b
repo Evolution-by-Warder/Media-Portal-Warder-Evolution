@@ -1,0 +1,52 @@
+"""Existing Warder front-panel functionality in Portal colours; no network."""
+from Components.Label import Label
+from Components.Pixmap import Pixmap
+from Components.ProgressBar import ProgressBar
+from Screens.Screen import Screen
+from enigma import ePicLoad,eTimer
+from ..infobar.infobar import ArtSlot
+
+def summary_dimensions(session):
+    for attr in ('summaryDesktop','summary_desktop'):
+        try:
+            display=getattr(session,attr,None);size=display.size() if display is not None else None
+            if size:
+                w,h=int(size.width()),int(size.height())
+                if 96<=w<=1280 and 24<=h<=720:return w,h
+        except (AttributeError,RuntimeError,TypeError,ValueError):pass
+    return None
+
+def layout(w,h):
+    colour=w>=220 and h>=110;m=max(3,w//26)
+    def label(name,x,y,width,height,font,color):
+        return f'<widget name="{name}" position="{x},{y}" size="{width},{height}" font="Regular;{font}" foregroundColor="{color}" valign="center" transparent="1" />'
+    if colour:
+        aw=w*46//100;ah=min(aw*9//16,h-2*m);x=aw+2*m;rw=w-x-m;block=h-2*m;ty=block*53//100;cy=block*22//100;dy=block*17//100;bh=max(3,block//28)
+        html=(f'<widget name="thumb" position="{m},{(h-ah)//2}" size="{aw},{ah}" scale="1" alphatest="blend" />'+label('title',x,m,rw,ty,max(13,h//10),'#ffffff')+label('channel',x,m+ty,rw,cy,max(11,h//12),'#d8c394')+label('state',x,m+ty+cy,rw,dy,max(9,h//15),'#b89b56')+f'<widget name="progress" position="{x},{h-m-bh}" size="{rw},{bh}" foregroundColor="#b89b56" backgroundColor="#211d16" />')
+    else:
+        first=h//2;fs=max(8,min(20,first-1));html=label('title',m,0,w-2*m,first,fs,'#ffffff')+label('channel',m,first,w-2*m,h-first,fs,'#d8c394')
+    return f'<screen name="YouTubePortalSummary" position="0,0" size="{w},{h}" flags="wfNoBorder" backgroundColor="#000000">'+html+'</screen>',colour
+
+class YouTubePlaybackSummary(Screen):
+    def __init__(self,session,parent):
+        w,h=summary_dimensions(session) or (128,32);self.skin,self.colour=layout(w,h)
+        Screen.__init__(self,session,parent=parent);self.player=parent
+        self['title']=Label('');self['channel']=Label('')
+        self.timer=eTimer();self.timer.callback.append(self.update_display)
+        if self.colour:
+            self['thumb']=Pixmap();self['thumb'].hide();self.slot=ArtSlot(self['thumb'],ePicLoad,lambda:None)
+            self['progress']=ProgressBar();self['state']=Label('')
+        self.onShow.append(self.start_display);self.onHide.append(self.stop_display);self.onClose.append(self.stop_display)
+    def start_display(self):self.update_display();self.timer.start(1500,False)
+    def stop_display(self):
+        self.timer.stop()
+        if self.colour:self.slot.clear()
+    def update_display(self):
+        p=self.player;self['title'].setText(p.title);self['channel'].setText(p.video_channel+(' · LIVE' if p.video_live else ''))
+        if not self.colour:return
+        self['state'].setText('LIVE' if p.video_live else p.resolution)
+        path=p.artwork_path
+        if path!=self.slot.path:self.slot.load(path)
+        service=p.current_service();_,_,progress=p._seek(service) if service is not None else (None,None,None)
+        if progress is None or p.video_live:self['progress'].hide()
+        else:self['progress'].setValue(round(progress*100));self['progress'].show()

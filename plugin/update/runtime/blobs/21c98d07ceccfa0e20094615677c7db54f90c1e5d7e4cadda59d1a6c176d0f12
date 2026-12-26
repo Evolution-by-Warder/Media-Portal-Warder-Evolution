@@ -1,0 +1,362 @@
+{
+  "20489f66-8d40-493b-bf8a-36f2941237c8": {
+    "countrycode": "CZ",
+    "favicon": "",
+    "homepage": "http://www.queenradio.net/",
+    "name": "Queenradio.net",
+    "sha256": "b09dde0e865d770cc917f97794a51f1ed1bcd1559a4c53e2d56b1f2cb755588f",
+    "source_sha256": "cae27d2ebece400ce07ccbdfc21870f367ca0d34489051d28e9d4a3c2a051739",
+    "source_url": "https://cdn.onlineradiobox.com/img/l/7/121267.v3.png"
+  },
+  "2d6dd953-9d1e-43ca-8a8a-d60dc9a05870": {
+    "countrycode": "SK",
+    "favicon": "https://cdn.onlineradiobox.com/img/l/7/158497.v1.png",
+    "homepage": "https://nucrooze.com/",
+    "name": "NUCROOZE (189AAC)",
+    "sha256": "375cb5b90b638890060d99e52aa168050f4f9c88037f7b27113984444c575948",
+    "source_sha256": "94df8528ab3d2385fcc5dfeb3b42bdc75e486c849b5f4cd7f03fe48b2ad800c2",
+    "source_url": "https://cdn.onlineradiobox.com/img/l/7/158497.v1.png"
+  },
+  "329577b0-b2ed-4191-bab7-a44dd1d790c0": {
+    "countrycode": "SK",
+    "favicon": "",
+    "homepage": "https://fm.rtvs.sk/",
+    "name": "Rádio FM",
+    "sha256": "2325a16a5c67590cb83f648dd56ca191f0cbcf272918228c623dd1bb1ce4ca13",
+    "source_sha256": "ddc8226782cc1dd3d14c85e91e1f920341a5d61a66bb79cc40591074c29ff2c6",
+    "source_url": "https://www.stvr.sk/media/images/radiostations/radio-fm-hw-2026.svg?26"
+  },
+  "333d11b1-7841-4352-b023-549c87b27f8e": {
+    "countrycode": "SK",
+    "favicon": "https://i.imgur.com/hyw6YZ3.png",
+    "homepage": "https://radiovlna.sk/",
+    "name": "RÁDIO VLNA Classic Rock",
+    "sha256": "e47d6d4f53d1c55804aebad110ca2c88c67e25b14f8bc4be15bacd374e0e6b2d",
+    "source_sha256": "e7334c466ad21c5139f263621061c8415e7c55e5b12f2e90c80ae2565ec4f66b",
+    "source_url": "https://i.imgur.com/hyw6YZ3.png"
+  },
+  "3769c6d7-f6e2-11e8-a471-52543be04c81": {
+    "countrycode": "SK",
+    "favicon": "",
+    "homepage": "https://www.radiomaria.sk/",
+    "name": "Rádio Maria Slovensko",
+    "sha256": "590938432fba70b6b3c8dca221471947da6db43f68fde98a1957522cab2232e1",
+    "source_sha256": "b7290374f1697f4a7ae6caf3cfa02b15f81b7b56c4efd3bcdc24bb19c5cf7eac",
+    "source_url": "https://www.radiomaria.sk/wp-content/themes/radiomaria/img/LogoSK.png"
+  },
+  "3b7fc8b5-c929-47ab-b203-ededce877a24": {
+    "countrycode": "CZ",
+    "favicon": "https://www.svoboda.org/content/responsive/rfe/img/webapp/ico-128x128.png",
+    "homepage": "https://www.svoboda.org/",
+    "name": "Свобода",
+    "sha256": "aed638eed68448084bcdbf02c75a3745bbd80aa552539d1c43b78d5c4be4a7a0",
+    "source_sha256": "c5bd26cf4bf48711d464884bf53c0ce88080cb5b620e5d6e656989f9517f3fd1",
+    "source_url": "https://www.svoboda.org/content/responsive/rfe/img/webapp/ico-128x128.png"
+  },
+  "4997994c-7e38-4263-a9db-3d262c995936": {
+    "countrycode": "SK",
+    "favicon": "",
+    "homepage": "https://slovensko.rtvs.sk/player",
+    "name": "SRo1 Rádio Slovensko",
+    "sha256": "08afc5a7ae5174b892eb1fbc1384774f35e9008b6a1d9b7efa30e96ceb7a66b8",
+    "source_sha256": "b0a3bdb9723ef0a610b6d298abed1bdc81829294173b09576780918375c252fa",
+    "source_url": "https://www.stvr.sk/media/images/radiostations/radio-slovensko-hw-2026.svg?26"
+  },
+  "5d4051ee-246c-429f-9fa2-651d9f043659": {
+    "countrycode": "SK",
+    "favicon": "https://www.europa2.sk/wp-content/uploads/2023/05/cropped-favicon-128x128.png?w=128&h=128",
+    "homepage": "https://www.europa2.sk/",
+    "name": "Europa 2",
+    "sha256": "986783629598859d5087037a1528dcd5ba01813e943c40dcf744f629ac443d05",
+    "source_sha256": "490a45937eb8230079af3fe986a94db870e80589133197cbfd8e03f28dbfdc25",
+    "source_url": "https://www.europa2.sk/wp-content/themes/europa/assets/logo.svg"
+  },
+  "685f6c24-67a0-41b3-b76a-df51e1243428": {
+    "countrycode": "SK",
+    "favicon": "https://i.imgur.com/8L6hF4s.png",
+    "homepage": "http://www.funradio.sk/",
+    "name": "FUN RÁDIO",
+    "sha256": "31031d6c877b8553c8ffe1a6ef36c2a608d56d39e2d2e5c4e4d3b4c1822a1507",
+    "source_sha256": "c5652f37ed9d881b86094961b0a41a5f330f2a533c7204914ac7efb2f7f0ee03",
+    "source_url": "https://i.imgur.com/8L6hF4s.png"
+  },
+  "6972ced7-6ab8-4f15-8a26-d02a758fb15e": {
+    "countrycode": "CZ",
+    "favicon": "https://www.kiss.cz/assets/favicon/apple-touch-icon.png",
+    "homepage": "https://www.kiss.cz/",
+    "name": "RADIO KISS",
+    "sha256": "f7619457aec13a2085257424ab22f66624a771aade8dc70cd9c5441b51993bbc",
+    "source_sha256": "9cbea3d07db1eb71a86e43ab2b46cf5fda5e1a7f4a8e801af1be717135b9013d",
+    "source_url": "https://www.kiss.cz/assets/favicon/apple-touch-icon.png"
+  },
+  "6a8becdf-4652-4fe5-b171-b277ba76ed88": {
+    "countrycode": "SK",
+    "favicon": "https://i.imgur.com/uvSpQnj.png",
+    "homepage": "http://www.beta.sk/",
+    "name": "RÁDIO BETA 80-90",
+    "sha256": "4fc27a7424f137027c73d40080b8f69ae42796c81faf1ae22a2340b2ec3de8ff",
+    "source_sha256": "21d0cf1c7e487788181d362cbeb701f5d34a98bb9a5862d7397fbbc4a6a72b5e",
+    "source_url": "https://i.imgur.com/uvSpQnj.png"
+  },
+  "6f0d9de7-af4f-454f-81f1-cbb7b68b5f82": {
+    "countrycode": "SK",
+    "favicon": "https://i.imgur.com/7Ni2bGP.png",
+    "homepage": "http://radiovlna.sk/",
+    "name": "RÁDIO VLNA",
+    "sha256": "a8ba3fb6baf39ab503a9d65a3954ab14716b1081953762942f6550d2009a734f",
+    "source_sha256": "7fbbfe46d8e4d42793f4420546936bb91cc507df02474a99718043ec7c62e4d8",
+    "source_url": "https://i.imgur.com/7Ni2bGP.png"
+  },
+  "71d410fa-dedb-4566-ba65-09c42735096b": {
+    "countrycode": "SK",
+    "favicon": "https://i.imgur.com/H12RWeB.png",
+    "homepage": "http://www.funradio.sk/",
+    "name": "FUN RÁDIO DANCE",
+    "sha256": "01332a9d1744808efe6df002908512d8bad00cd9beea9cea487728b4a24a90c1",
+    "source_sha256": "ecf961f2179d98db232e6860d652d7fa126113d904b6f431408ba527e4f6ac43",
+    "source_url": "https://i.imgur.com/H12RWeB.png"
+  },
+  "8c5750b4-6870-11ea-9d09-52543be04c81": {
+    "countrycode": "CZ",
+    "favicon": "https://www.fajnradio.cz/favicon.ico",
+    "homepage": "https://www.fajnradio.cz/",
+    "name": "Fajn Rádio",
+    "sha256": "e553dbc25603cdf9ce152546bf7592d59fa2be0471f021cd9c3e70cd4074ff54",
+    "source_sha256": "6d09bdc566cc0464f9d6063a36b21a0a103e5f9ef281dd86e5ca4b1376cd191b",
+    "source_url": "https://fajnradio.cz/favicon.ico"
+  },
+  "9085bd94-5e3d-4d15-a223-0588c235e11e": {
+    "countrycode": "SK",
+    "favicon": "https://i.ibb.co/68qvmxY/radio-litera-w.png",
+    "homepage": "https://litera.rtvs.sk/",
+    "name": "Rádio Litera",
+    "sha256": "90782b6f08289358db5a1c9ce5133cc053de930eae37324b437604131ebc0b1d",
+    "source_sha256": "ad646c54730407e40114b1aab0a9389b7a1fba2b99ff4fcd18c39478cd48aae8",
+    "source_url": "https://i.ibb.co/68qvmxY/radio-litera-w.png"
+  },
+  "90ad59d7-68b5-4a49-addd-9498843da6f2": {
+    "countrycode": "SK",
+    "favicon": "",
+    "homepage": "https://slovensko.rtvs.sk/",
+    "name": "Radio Slovensko",
+    "sha256": "08afc5a7ae5174b892eb1fbc1384774f35e9008b6a1d9b7efa30e96ceb7a66b8",
+    "source_sha256": "b0a3bdb9723ef0a610b6d298abed1bdc81829294173b09576780918375c252fa",
+    "source_url": "https://www.stvr.sk/media/images/radiostations/radio-slovensko-hw-2026.svg?26"
+  },
+  "960bf772-0601-11e8-ae97-52543be04c81": {
+    "countrycode": "CZ",
+    "favicon": "http://api.play.cz/static/radio_logo/t200/cro3.png",
+    "homepage": "http://www.rozhlas.cz/vltava/",
+    "name": "ČRo Vltava",
+    "sha256": "758a07927b5ac5cee36116a485b1ca5b5f93d5840310e42e7f3833e6275cbc14",
+    "source_sha256": "e89e71472a58dd42013b1afe4c76c23e29448b91a7aa07b52b506a03e68b6abe",
+    "source_url": "http://api.play.cz/static/radio_logo/t200/cro3.png"
+  },
+  "960ece9a-0601-11e8-ae97-52543be04c81": {
+    "countrycode": "CZ",
+    "favicon": "http://www.countryradio.cz/assets/favicon/apple-touch-icon.png",
+    "homepage": "http://www.countryradio.cz/",
+    "name": "Country Radio",
+    "sha256": "2e75887ad1ce8f32cf3ce52349c45b841df635b3c5ac36a11b9cc0fb59baccfc",
+    "source_sha256": "d80ef71a97179c8c459dc263ef403efc9e7927859adf6966901de419fff1ea15",
+    "source_url": "https://www.countryradio.cz/assets/favicon/apple-touch-icon.png"
+  },
+  "96121667-0601-11e8-ae97-52543be04c81": {
+    "countrycode": "SK",
+    "favicon": "https://www.radiokosice.sk/assets/radio-ke.png",
+    "homepage": "http://www.radiokosice.sk/",
+    "name": "Rádio Košice",
+    "sha256": "caa9ea373da18025fd7be7886570d8e3b43f24067c9efcfb4c5690b6e8e2ca5c",
+    "source_sha256": "880589b1e6a54a79b91409395c7dc4a36ef127dec6277336954072e0fb6192f4",
+    "source_url": "https://www.radiokosice.sk/assets/radio-ke.png"
+  },
+  "96252946-0601-11e8-ae97-52543be04c81": {
+    "countrycode": "SK",
+    "favicon": "",
+    "homepage": "http://devin.rtvs.sk/",
+    "name": "SRo3: Rádio Devín",
+    "sha256": "c47a386769d282eb862e7eae1cf1ad4aaf1dfac58448b5824ba7e2fd6f1882c0",
+    "source_sha256": "0ecbc293cf98444bf37e189c9a07e684f5eaef8a909e2ec2c176ce49aae86efb",
+    "source_url": "https://www.stvr.sk/media/images/radiostations/radio-devin-hw-2026.svg?26"
+  },
+  "962c34b9-0601-11e8-ae97-52543be04c81": {
+    "countrycode": "SK",
+    "favicon": "https://www.rtvs.sk/media/images/radiostations/radio_regina.png",
+    "homepage": "https://reginavychod.rtvs.sk/",
+    "name": "SRo2 Rádio Regina Východ",
+    "sha256": "005b905cae44da7f7c8b5851feb70958cefb8ce8fb37f3db7a2821a8bf2a47d5",
+    "source_sha256": "1e8a6de41e378d5aa97c90903d5c0969c9d00dd1eb7cc3da704ce543ec04f120",
+    "source_url": "https://www.stvr.sk/media/images/radiostations/radio_regina.png"
+  },
+  "963a8583-0601-11e8-ae97-52543be04c81": {
+    "countrycode": "SK",
+    "favicon": "https://www.lumen.sk/public/img/favicons/apple-icon-120x120.png",
+    "homepage": "http://www.lumen.sk/",
+    "name": "Rádio Lumen",
+    "sha256": "4fae1a889838b8c0ff8a891162500b318e74420c919d7efd944c4f03790caf75",
+    "source_sha256": "f4ee1bd0ad217bca81c4233200da74468956915f5ff0a8521c4f989608fb6dad",
+    "source_url": "https://www.lumen.sk/images/favicon-32x32.png"
+  },
+  "96494925-0601-11e8-ae97-52543be04c81": {
+    "countrycode": "CZ",
+    "favicon": "http://www.radiofarda.com//Content/responsive/RFE/img/webApp/favicon.ico",
+    "homepage": "http://www.radiofarda.com/",
+    "name": "RFE/RL Radio Farda",
+    "sha256": "4e0b14989e1c7d9bdf614c0bed7f86927d7301b547f1b98fcf150b92922d0f8f",
+    "source_sha256": "8a178c949a092768497501e2247b12163961a059a81ab92d0e918129a7fc55b7",
+    "source_url": "https://www.radiofarda.com/Content/responsive/RFE/img/webApp/favicon.ico"
+  },
+  "9c57e5ad-5d3a-4fea-bdd2-880de93a60fe": {
+    "countrycode": "SK",
+    "favicon": "https://radiorock.sk/favicon-v4.png",
+    "homepage": "https://radiorock.sk/",
+    "name": "Rádio Rock",
+    "sha256": "7d9255f4eea092eafa768b0bfea6c141c2e998f62a9074b97898037954bdf194",
+    "source_sha256": "10b988586996b1d5b6054c45697e0fc1645397612b262d9e138999a50899e324",
+    "source_url": "https://radiorock.sk/favicon-v4.png"
+  },
+  "a097a164-e995-4925-83ec-823392dbfd98": {
+    "countrycode": "CZ",
+    "favicon": "https://www.radio1.cz/favicon.ico",
+    "homepage": "https://www.radio1.cz/",
+    "name": "RADIO1",
+    "sha256": "f1a824e2e7bcea3735128744d8fc386179bf5c2c4a4b9e945dbb8099b8fa676c",
+    "source_sha256": "3968515c50941625e02687dc719be8de041419277b3237704d7cf4046a75d2a0",
+    "source_url": "https://www.radio1.cz/wp-content/uploads/2021/02/radio1-logo-150x150.png"
+  },
+  "a1382ead-1c26-4ba7-a431-c5e17fb4e577": {
+    "countrycode": "SK",
+    "favicon": "https://www.radiokiks.sk/favicon.ico",
+    "homepage": "https://www.radiokiks.sk/",
+    "name": "Rádio KIKS - Big 90s",
+    "sha256": "e643d7f319c4bf91542bc40b0b74aa45d5f17ddb60769ae4444cc9d5eea83fcd",
+    "source_sha256": "a704058da2074cf8f99f21a7bddebd064e0eeb5f77dde0465c282b30f330b8da",
+    "source_url": "https://radiokiks.sk/favicon.ico"
+  },
+  "a39a5e69-81c7-4823-aabd-202472fc644b": {
+    "countrycode": "SK",
+    "favicon": "https://i.imgur.com/Q7pqtwX.png",
+    "homepage": "https://www.expres.sk/",
+    "name": "RÁDIO EXPRES",
+    "sha256": "4ca3257f9f726fa66918fd973ebf68ae2356432084ffb011fb0e51a83117ba1c",
+    "source_sha256": "dd6ac3b8597eac0a4b9c00111e4ea63e093fbd1049f351d912d1daeb1145a0d4",
+    "source_url": "https://i.imgur.com/Q7pqtwX.png"
+  },
+  "b45002ed-3692-11e9-9b4e-52543be04c81": {
+    "countrycode": "SK",
+    "favicon": "",
+    "homepage": "http://slovensko.rtvs.sk/",
+    "name": "SRo1 Rádio Slovensko (256k)",
+    "sha256": "08afc5a7ae5174b892eb1fbc1384774f35e9008b6a1d9b7efa30e96ceb7a66b8",
+    "source_sha256": "b0a3bdb9723ef0a610b6d298abed1bdc81829294173b09576780918375c252fa",
+    "source_url": "https://www.stvr.sk/media/images/radiostations/radio-slovensko-hw-2026.svg?26"
+  },
+  "bc95343c-2d65-11ea-aa0c-52543be04c81": {
+    "countrycode": "CZ",
+    "favicon": "",
+    "homepage": "http://www.signalradio.cz/",
+    "name": "Signál Rádio",
+    "sha256": "5b8c401acdc851fc396b4ba56e4f203f152178717d7c85914c5ca6a5d3990dd2",
+    "source_sha256": "576fc0f344d59e49549b955da7ff1cb67d83b463aabb6ed990af9584a305313b",
+    "source_url": "https://www.signalradio.cz/assets/favicon/apple-touch-icon.png"
+  },
+  "c15295f4-561f-47a5-8c4f-9bdb40210582": {
+    "countrycode": "CZ",
+    "favicon": "https://rockovyradio.cz/design/img/logo.svg",
+    "homepage": "https://rockovyradio.cz/",
+    "name": "Rock Radio",
+    "sha256": "e04543d72944d8d4ea68ac4ffd45ca5af316df8a78dcf27b45f625eeaef2a903",
+    "source_sha256": "d241b8369e06b37fd64e4f6f387d9302fc49ce4cc9850f93d8a941710abcc3d5",
+    "source_url": "https://rockovyradio.cz/design/favicon/android-icon-192x192.png"
+  },
+  "c7ddd729-41b7-11e8-b74d-52543be04c81": {
+    "countrycode": "SK",
+    "favicon": "",
+    "homepage": "http://frontinus.sk/",
+    "name": "Rádio Frontinus",
+    "sha256": "fdeac37762991939aafae804d357178c204ae1b99d33df8dcf9c145c5444c64b",
+    "source_sha256": "891b08964079200a1fd42b97b917418bf9634fe97bf04c7f2cc84981e59d6ef0",
+    "source_url": "https://frontinus.sk//img/frontinus_logo_transparent_1.png"
+  },
+  "c80ec3dc-15ca-4b52-8dcd-c03efa77c95c": {
+    "countrycode": "CZ",
+    "favicon": "https://www.radiobeat.cz/img/logo@2x.png",
+    "homepage": "https://www.radiobeat.cz/",
+    "name": "Rádio Beat (128 AAC)",
+    "sha256": "08109f555ce8563fc523af661fa88ff5e3721eededacf03fabdbfb13e9888498",
+    "source_sha256": "988031f0bddb7a17226ab9da5899f6e98577f2f8c241a74e91a67c5cc4bd66b2",
+    "source_url": "https://www.radiobeat.cz/img/logo@2x.png"
+  },
+  "ce32fdeb-3e90-49b7-b7da-5904cbd6798e": {
+    "countrycode": "CZ",
+    "favicon": "https://www.impuls.cz/images/200_200_4_941d1d797794f49eb932b8ea8b41a6d3.webp",
+    "homepage": "https://www.impuls.cz/",
+    "name": "Impuls Ráááádio",
+    "sha256": "32a3bd2fa79a7ad735eda92cbbbf302fb7e706d60eb4edc1d642f874a685e356",
+    "source_sha256": "bfaad2b3c42d35597d544f14bbb4dffd1284228e6f9f6d5de6ef47526c211c02",
+    "source_url": "https://www.impuls.cz/images/200_200_4_941d1d797794f49eb932b8ea8b41a6d3.webp"
+  },
+  "d1b6b7c4-f503-4211-a99f-9a11b60fe649": {
+    "countrycode": "SK",
+    "favicon": "https://i.imgur.com/yAzs4rU.png",
+    "homepage": "https://www.expres.sk/",
+    "name": "RÁDIO EXPRES",
+    "sha256": "9400c5202822a0356569639648d0b09b66b83609b428945286121a527c9fd5be",
+    "source_sha256": "b93d9245e5cf5ec78954e95be12bacf1f4207f9478efddff2d70323f69ce661c",
+    "source_url": "https://i.imgur.com/yAzs4rU.png"
+  },
+  "d59ad82a-3044-4951-8c6c-a0d72b26001c": {
+    "countrycode": "CZ",
+    "favicon": "https://css.actve.net/frekvence1/img/favicons/mstile-150x150.png?v=jw63ApEelG",
+    "homepage": "https://www.frekvence1.cz/",
+    "name": "Frekvence 1",
+    "sha256": "7d03eaad236471e3d3f4df967e60ef8d2ba7c8a3df8dd9f033fab073c2ae5c29",
+    "source_sha256": "cb7235fa6ec5e079e745d2f5895600229174c14e4c12cc2791cff7c3aa2ee777",
+    "source_url": "https://css.actve.net/frekvence1/img/favicons/mstile-150x150.png?v=jw63ApEelG"
+  },
+  "dfb09fd4-9844-46ef-8905-906e6b1e62eb": {
+    "countrycode": "SK",
+    "favicon": "https://www.radiomelody.sk/wp-content/themes/melody/assets/logo.svg",
+    "homepage": "https://www.radiomelody.sk/",
+    "name": "Rádio Melody",
+    "sha256": "bd9a53ee68ea24c42340cc2a9fc75b79e10cc50a6a2814644f2d4c859ec1a5d0",
+    "source_sha256": "58b1ac6c1309b35356ed66e9da8e604e745b6c5d15b1fbd029d08d88fe34e28c",
+    "source_url": "https://www.radiomelody.sk/favicon.ico?v5"
+  },
+  "eac6a047-c06e-42bf-a504-09ace8f810a3": {
+    "countrycode": "CZ",
+    "favicon": "https://radioblanik.cz/design/favicons/apple-icon-180x180.png",
+    "homepage": "https://radioblanik.cz/",
+    "name": "Rádio BLANÍK",
+    "sha256": "0e04fd82a5ff9a7cf2dacbf561fe2314fbed75ee2f8b68062c31c66dade0dc75",
+    "source_sha256": "9f0187c56d54ae2b99cccb61e6d599ce3ded48274c9f46da1c1f405c4a6b873b",
+    "source_url": "https://radioblanik.cz/design/favicons/apple-icon-180x180.png"
+  },
+  "f5b421b3-a688-4a60-a2ce-5baf482b4c56": {
+    "countrycode": "CZ",
+    "favicon": "https://radioxaver.cz/assets/img/Xradio-logo-x.svg",
+    "homepage": "https://radioxaver.cz/",
+    "name": "Rádio Xaver",
+    "sha256": "0b634d51edce4ad27b747cd48a1f0edd93c0ae0a196481bdb4d96eb1a34be531",
+    "source_sha256": "af224d28fb622a884a8e792cf288b527ed9587e9c7c1843fa9116fd655c33dcb",
+    "source_url": "https://www.radioxaver.cz/android-icon-192x192.png"
+  },
+  "f7112601-ad6b-4cbe-a2b3-be99cbe15229": {
+    "countrycode": "SK",
+    "favicon": "",
+    "homepage": "https://www.fitfamilyradio.com/",
+    "name": "Fit family Radio",
+    "sha256": "9b5d079d94ec0db6e4c5b35b71de86e997d9ae9e68b7bcf110199827f2785b36",
+    "source_sha256": "341c2e2d5b10ee8577e6ee47c69d634219d5e01964dd777924a1212835d5dec0",
+    "source_url": "https://www.fitfamilyradio.com/themes/fitfamilyradio/assets/icons/icon-192.png"
+  },
+  "fac2e54e-c199-46fb-afd9-e47b6f7ee5d4": {
+    "countrycode": "CZ",
+    "favicon": "https://www.kiss.cz/assets/favicon/apple-touch-icon.png",
+    "homepage": "https://kiss.cz/",
+    "name": "Kiss Radio - 128MP3",
+    "sha256": "f7619457aec13a2085257424ab22f66624a771aade8dc70cd9c5441b51993bbc",
+    "source_sha256": "9cbea3d07db1eb71a86e43ab2b46cf5fda5e1a7f4a8e801af1be717135b9013d",
+    "source_url": "https://www.kiss.cz/assets/favicon/apple-touch-icon.png"
+  }
+}

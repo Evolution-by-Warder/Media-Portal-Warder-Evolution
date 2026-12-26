@@ -1,0 +1,96 @@
+"""Read-only two-panel World TV overlay. The existing player keeps playing."""
+from .portal_locale import key_hint,count_text,notice_text
+from datetime import datetime
+from html import escape
+from pathlib import Path
+from time import monotonic,time
+from Components.ActionMap import ActionMap
+from Components.Label import Label
+from Screens.Screen import Screen
+from enigma import eTimer,getDesktop
+from .engine import Worker,Reply
+from .classic_layout import PortalList
+from .model import GuideEntry
+ROWS=8
+
+def browse_skin(width,height):
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f)
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    root=Path(__file__).parent/'ui';suffix='fhd' if width>=1600 else 'hd'
+    # Keep both panels at their original screen coordinates; reserve extra
+    # height only below the separator for the independent footer.
+    out=['<screen name="WarderPlayerBrowse" position="%d,%d" size="%d,%d" flags="wfNoBorder" backgroundColor="#ff000000" transparent="1" zPosition="20">'%((width-n(1620))//2,(height-n(844))//2,n(1620),n(860))]
+    def label(k,x,y,w,h,font,color='#eeeeee',align='left',wrap=False):
+        out.append('<widget name="%s" %s font="Regular;%d" foregroundColor="%s" halign="%s" valign="center" transparent="1" zPosition="3"%s />'%(k,g(x,y,w,h),n(font),color,align,'' if wrap else ' noWrap="1"'))
+    for x in (0,819):
+        out.append('<ePixmap pixmap="%s" %s alphatest="blend" zPosition="1" scale="1" />'%(escape(str(root/('glass-panel-801-'+suffix+'.png')),quote=True),g(x,0,801,794)))
+    label('heading',22,8,565,52,31);label('count',587,8,190,52,22,'#d8c394','right')
+    label('epg_heading',841,8,350,48,31,'#d8c394');label('epg_page',1370,8,225,48,23,'#d8c394','right')
+    label('station',841,55,750,36,26)
+    rh=n(86);geom='position="%d,%d" size="%d,%d"'%(n(16),n(78),n(769),ROWS*rh)
+    out.append('<widget name="menu" %s scrollbarMode="showOnDemand" scrollbarWidth="%d" scrollbarRadius="%d" scrollbarForegroundColor="#b89b56" scrollbarBackgroundColor="#211d16" scrollbarBorderColor="#574a30" scrollbarBorderWidth="1" transparent="1" backgroundColor="#080808" backgroundColorSelected="#080808" foregroundColor="#eeeeee" foregroundColorSelected="#ffffff" selectionPixmap="%s" zPosition="2" />'%(geom,max(6,n(12)),max(3,n(6)),escape(str(root/('selected-'+suffix+'.png')),quote=True)))
+    label('epg_status',845,100,745,62,25,'#d8c394')
+    for i in range(ROWS):
+        y=96+i*86
+        label('time%d'%i,845,y,748,29,22,'#d8c394');label('title%d'%i,845,y+29,748,54,24,wrap=True)
+    # A compact, rounded and textured Warder panel, centred below both lists.
+    # Restore the original separator at its original coordinate, underneath
+    # the opaque central footer so it remains visible at both sides.
+    out.append('<eLabel %s backgroundColor="#b89b56" zPosition="1" />'%g(8,804,1604,2))
+    out.append('<ePixmap pixmap="%s" %s alphatest="blend" zPosition="2" scale="1" />'%(escape(str(root/('browse-footer-'+suffix+'.png')),quote=True),g(290,816,1040,44)))
+    label('keys',310,821,1000,34,23,'#d8c394','center')
+    return ''.join(out)+'</screen>',rh,f
+
+class PlayerBrowse(Screen):
+    def __init__(self,session,selection):
+        d=getDesktop(0).size();self.skin,rh,f=browse_skin(d.width(),d.height())
+        Screen.__init__(self,session);self.selection=selection;self.rows=selection.rows;self.worker=Worker();self.closing=False
+        self.current_id=None;self.request=None;self.due=0;self.events=();self.epg_offset=0;self.ready=False
+        self['menu']=PortalList(rh,f)
+        for k in ('heading','count','epg_heading','epg_page','station','epg_status','keys')+tuple(a+str(i) for i in range(ROWS) for a in ('time','title')):self[k]=Label('')
+        self['heading'].setText(selection.heading);self['epg_heading'].setText('EPG • Program');self['count'].setText(count_text(str(len(self.rows))+' položiek'))
+        self['keys'].setText(key_hint('↑ ↓ Zoznam    CH+/− Strana    ← → EPG    OK Prehrať    EXIT Späť'))
+        self['menu'].set_rows(self.rows);self['menu'].onSelectionChanged.append(self.highlight)
+        self['actions']=ActionMap(['OkCancelActions','DirectionActions','NavigationActions','ColorActions'],{'ok':self.choose,'cancel':self.close,'red':self.close,'green':self.choose,'up':self['menu'].up,'down':self['menu'].down,'left':lambda:self.epg_step(-1),'right':lambda:self.epg_step(1),'pageUp':lambda:self['menu'].page_move(-1),'pageDown':lambda:self['menu'].page_move(1),'chplus':lambda:self['menu'].page_move(-1),'chminus':lambda:self['menu'].page_move(1)},-5)
+        self.timer=eTimer();self.timer.callback.append(self.poll);self.onLayoutFinish.append(self.opened);self.onClose.append(self.teardown)
+    def opened(self):
+        index=next(i for i,row in enumerate(self.rows) if row.id==self.selection.selected_id)
+        move=getattr(self['menu'],'moveToIndex',None) or getattr(self['menu'],'move',None)
+        if callable(move):move(index)
+        self.ready=True;self.highlight();self.timer.start(100,False)
+    def selected(self):
+        i=self['menu'].getSelectedIndex();return self.rows[i] if isinstance(i,int) and 0<=i<len(self.rows) else None
+    def highlight(self):
+        if not self.ready or self.closing:return
+        row=self.selected()
+        if row is None or row.id==self.current_id:return
+        self.worker.cancel();self.request=None;self.current_id=row.id;self.events=();self.epg_offset=0;self['station'].setText(row.title)
+        self.draw('Webkamery nemajú EPG' if row.badge=='CAM' else 'Načítavam program…')
+        self.due=0 if row.badge=='CAM' else monotonic()+.30
+    def poll(self):
+        if self.closing:return
+        if self.due and monotonic()>=self.due:
+            self.due=0;key=self.current_id;guide=self.selection.guide
+            self.request=self.worker.submit(lambda gen,stop:Reply(gen,'guide',(key,guide(key,stop))))
+        reply=self.worker.poll()
+        if reply is None or reply.gen!=self.request:return
+        self.request=None
+        if reply.error:self.draw('EPG nie je dostupné');return
+        key,events=reply.page
+        if key!=self.current_id:return
+        self.events=tuple(x for x in events if isinstance(x,GuideEntry));self.epg_offset=0;self.draw('' if self.events else 'EPG nie je dostupné')
+    def draw(self,status=''):
+        self['epg_status'].setText(notice_text(status));now=int(time());pages=max(1,(len(self.events)+ROWS-1)//ROWS)
+        self['epg_page'].setText('%d / %d'%(self.epg_offset//ROWS+1,pages) if self.events else '')
+        for i in range(ROWS):
+            at=self.epg_offset+i;event=self.events[at] if at<len(self.events) else None
+            label=(datetime.fromtimestamp(event.start).strftime('%H:%M')+' – '+datetime.fromtimestamp(event.stop).strftime('%H:%M')+('  • TERAZ' if event.start<=now<event.stop else '')) if event else ''
+            self['time%d'%i].setText(label);self['title%d'%i].setText(event.title if event else '')
+    def epg_step(self,delta):
+        if not self.events:return
+        self.epg_offset=max(0,min(((len(self.events)-1)//ROWS)*ROWS,self.epg_offset+ROWS*delta));self.draw()
+    def choose(self):
+        row=self.selected()
+        if row is not None and row.enabled:self.close(row.id)
+    def teardown(self):
+        self.closing=True;self.timer.stop();self.worker.stop()

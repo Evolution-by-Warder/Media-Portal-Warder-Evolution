@@ -1,0 +1,93 @@
+"""STVR public live player. Signed HLS URLs are resolved at play time only."""
+import json
+from .preview_hls import AutomaticMedia, PublicFetch, checked_url
+
+CHANNELS = {
+    1: ("jednotka", "STVR Jednotka", "Všeobecné", "1"),
+    2: ("dvojka", "STVR Dvojka", "Všeobecné", "2"),
+    3: ("24", "STVR :24", "Správy", "24"),
+    15: ("sport", "STVR Šport", "Šport", "Š"),
+    4: ("o", "STVR :O", "Occasional broadcasts", ":O"),
+    6: ("live", "STVR :Live", "Occasional broadcasts", "LIVE"),
+    5: ("nr-sr", "STVR NR SR", "Occasional broadcasts", "NR SR"),
+}
+ORIGIN = "www.stvr.sk"
+ENDPOINT = "https://" + ORIGIN + "/json/live5f.json?c="
+
+
+class OffAir(ValueError):
+    pass
+
+
+def rows(ids=tuple(CHANNELS)):
+    if (not isinstance(ids, (list, tuple)) or len(ids) > len(CHANNELS)
+            or any(type(i) is not int or i not in CHANNELS for i in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("Invalid STVR channel IDs")
+    for number in ids:
+        slug,name,category,badge=CHANNELS[number]
+        yield ("stvr:"+slug,name,None,{"stvr_id":number,"provider":"STVR","country":"Slovensko",
+                "language":"Slovenčina","language_code":"SK","category":category,"badge":badge})
+
+
+def channel_id(row):
+    return row[3].get("stvr_id") if len(row)>3 else None
+
+
+class StvrPlaceholder(str):
+    """The explicitly named official still image, never the denied programme."""
+
+def resolve_stream(number, stop, fetch=None, *, allow_placeholder=False):
+    if type(number) is not int or number not in CHANNELS:
+        raise ValueError("Unknown STVR channel")
+    fetch = fetch or PublicFetch(host_allowed=lambda host: host == ORIGIN)
+    request_url = ENDPOINT + str(number) + "&"
+    effective,raw = fetch(request_url, 128*1024, stop)
+    if stop.is_set() or checked_url(effective).hostname != ORIGIN:
+        raise ValueError("STVR request cancelled or redirected")
+    doc = json.loads(raw)
+    clip = doc.get("clip") if isinstance(doc,dict) else None
+    if not isinstance(clip,dict):
+        raise ValueError("Invalid STVR player response")
+    online = clip.get("internet")
+    if online in ("", "N"):
+        if allow_placeholder and isinstance(clip.get("image"),str):
+            try:
+                image=checked_url(clip["image"])
+                if image.hostname==ORIGIN and image.path.startswith("/media/") and image.path.endswith("/stvr-placeholder.jpg") and not image.query:
+                    return StvrPlaceholder(clip["image"])
+            except ValueError:pass
+        raise OffAir("STVR does not broadcast this programme online")
+    if online != "Y":
+        raise ValueError("Unknown STVR availability")
+    sources = clip.get("sources")
+    for source in sources if isinstance(sources,list) else ():
+        if not isinstance(source,dict) or source.get("type") not in (
+                "application/x-mpegurl","application/vnd.apple.mpegurl"):
+            continue
+        url=source.get("src")
+        if not isinstance(url,str):
+            continue
+        url=url.strip()
+        try:
+            dest=checked_url(url)
+        except ValueError:
+            continue
+        if (dest.hostname.endswith(".stv.livebox.sk") and
+                dest.path.startswith("/stv-tv/") and dest.path.lower().endswith(".m3u8")):
+            return url
+    raise ValueError("No compatible STVR stream")
+
+
+class PreviewMedia(AutomaticMedia):
+    def __init__(self, number, request=None, resolver=resolve_stream):
+        self.entry=None
+        self.current=None
+        self.request=request or PublicFetch()
+        self.number=number
+        self.resolver=resolver
+
+    def candidates(self,stop):
+        if self.entry is None:
+            self.entry=self.resolver(self.number,stop)
+        yield from super().candidates(stop)

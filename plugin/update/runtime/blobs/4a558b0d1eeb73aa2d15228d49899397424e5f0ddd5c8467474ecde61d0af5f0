@@ -1,0 +1,101 @@
+"""One receiver-native audio owner; no screen, no second stream, no auto first station."""
+from time import monotonic
+from threading import Event,Thread
+from queue import Queue,Empty
+
+def same(a,b):
+    if a is None or b is None:return False
+    try:return a.toString()==b.toString()
+    except Exception:return a==b
+
+class NativeTagsOnly:
+    def clear(self):pass
+    def close(self):pass
+    def song(self,*a,**kw):return ('','')
+    def parameters(self,*a,**kw):return ('',0)
+
+class BackgroundRadio:
+    def __init__(self,nav,reference=None,constants=None,metadata_factory=None,clock=monotonic):
+        self.nav=nav;self.reference=reference;self.constants=constants;self.metadata_factory=metadata_factory;self.clock=clock
+        self.ref=None;self.previous=None;self.action=None;self.confirmed=False;self.meta=None;self.view=None;self.error='';self.deadline=0
+        self.logo='';self.stop_logo=Event();self.logo_results=Queue(maxsize=1);self.logo_thread=None
+    def start(self,action):
+        p=action.payload
+        if not (p.public or p.user_supplied) or p.local_recording or p.media_type!='audio' or p.headers or p.owner is not None:return False
+        # A user-confirmed station switch replaces only the owned radio service.
+        # Keep the original SAT service for final exit, not the previous radio.
+        try:current=self.nav.getCurrentlyPlayingServiceReference()
+        except Exception:current=None
+        switching=self.ref is not None and same(current,self.ref)
+        if switching and self.action and self.action.payload.url==p.url:
+            # Explicitly selecting the same station from another category updates
+            # its list context without interrupting the already playing audio.
+            self.action=action;return True
+        previous=self.previous if switching else None
+        self.stop(restore=not switching)
+        self.error='';self.logo='';self.confirmed=False
+        try:
+            if self.reference is None:
+                from enigma import eServiceReference,iServiceInformation
+                self.reference=eServiceReference;self.constants=iServiceInformation
+            self.previous=previous if switching else self.nav.getCurrentlyPlayingServiceReference()
+            self.ref=self.reference(4097,0,p.url);self.action=action;self.deadline=self.clock()+8
+            self.nav.stopService()
+            try:r=self.nav.playService(self.ref,forceRestart=True)
+            except TypeError:r=self.nav.playService(self.ref)
+            if r not in (0,None):raise ValueError('Native radio start failed')
+            return True
+        except Exception:
+            self.stop();self.error='Rádio sa nepodarilo spustiť';return False
+    def tick(self):
+        if self.ref is None:return
+        try:current=self.nav.getCurrentlyPlayingServiceReference()
+        except Exception:current=None
+        if current is not None and not same(current,self.ref) and not same(current,self.previous):
+            self.stop(restore=False);return
+        service=None
+        if same(current,self.ref):
+            try:service=self.nav.getCurrentService();tracks=service.audioTracks();ok=bool(tracks and tracks.getNumberOfTracks()>0)
+            except Exception:ok=False
+        else:ok=False
+        if not self.confirmed and ok:
+            self.confirmed=True;payload=self.action.payload;callback=payload.on_confirmed
+            if callback:
+                def save():
+                    try:callback()
+                    except Exception:pass
+                Thread(target=save,daemon=True,name='warder-radio-confirm').start()
+            try:
+                if self.metadata_factory is None:
+                    from ..player_metadata import RadioMetadataBridge
+                    from ..radio_parity.session import RadioSession
+                    factory=lambda u,t:RadioMetadataBridge(u,t,session_factory=lambda d:RadioSession(d,monitor=NativeTagsOnly()))
+                else:factory=self.metadata_factory
+                self.meta=factory(payload.url,self.action.title)
+            except Exception:self.meta=None
+            if payload.artwork_loader:
+                stop=self.stop_logo;result=self.logo_results
+                def logo():
+                    try:path=payload.artwork_loader(stop)
+                    except Exception:path=''
+                    if not stop.is_set():result.put_nowait(path)
+                self.logo_thread=Thread(target=logo,daemon=True,name='warder-radio-current-logo');self.logo_thread.start()
+        if self.confirmed and self.meta is not None and service is not None:
+            try:self.view=self.meta.tick(service,self.constants)
+            except Exception:pass
+        try:self.logo=self.logo_results.get_nowait()
+        except Empty:pass
+        if not self.confirmed and self.clock()>=self.deadline:
+            self.stop();self.error='Rádio sa nepodarilo spustiť'
+    def stop(self,restore=True):
+        self.stop_logo.set();self.stop_logo=Event();self.logo_results=Queue(maxsize=1)
+        if self.meta is not None:self.meta.close()
+        self.meta=None;self.view=None;self.logo=''
+        if self.ref is not None and restore:
+            try:
+                current=self.nav.getCurrentlyPlayingServiceReference()
+                if current is None or same(current,self.ref):
+                    if self.previous is not None:self.nav.playService(self.previous)
+                    elif same(current,self.ref):self.nav.stopService()
+            except Exception:pass
+        self.ref=None;self.previous=None;self.action=None;self.confirmed=False

@@ -1,0 +1,19 @@
+"""Existing black/gold player list, but with local file details instead of EPG."""
+from .portal_locale import tr as _portal_tr,key_hint
+from .classic_player_browse import PlayerBrowse,ROWS
+class LocalBrowse(PlayerBrowse):
+    def __init__(self,session,selection):
+        super().__init__(session,selection)
+        self['epg_heading'].setText(_portal_tr('Informácie o súbore'))
+        self['keys'].setText(key_hint('↑ ↓ Zoznam    CH+/− Strana    OK Prehrať    EXIT Späť'))
+    def highlight(self):
+        if not self.ready or self.closing:return
+        row=self.selected()
+        if row is None:return
+        self.current_id=row.id;self['station'].setText(row.title)
+        self['epg_status'].setText('');self['epg_page'].setText('')
+        for i in range(ROWS):
+            k,v=row.details[i] if i<len(row.details) else ('','')
+            self['time%d'%i].setText(k);self['title%d'%i].setText(v)
+    def poll(self):pass
+    def epg_step(self,delta):pass

@@ -1,0 +1,21 @@
+"""One playback infobar visibility policy, independent of media and skin."""
+SECONDS=5.0
+
+def arm(player,now):
+    # Begin the full interval when playback is actually confirmed, not
+    # while the selected source is still connecting/buffering.
+    player.bar_deadline=now+SECONDS if player.picture and player.bar.visible and not player.failed else 0.
+
+def show(player,now):
+    player.bar.show()
+    arm(player,now)
+
+def hide(player):
+    player.bar_deadline=0.
+    player.bar.hide()
+
+def expire(player,now):
+    # Never erase a genuine startup/error message or an in-progress switch.
+    if (player.picture and player.bar.visible and not player.failed and not player.list_open
+            and player.switch_job is None and player.bar_deadline and now>=player.bar_deadline):
+        hide(player)

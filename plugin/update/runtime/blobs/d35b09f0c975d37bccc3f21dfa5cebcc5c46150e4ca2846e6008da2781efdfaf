@@ -1,0 +1,116 @@
+"""Small Radio-owned track choice dialog, independent of the YouTube module UI."""
+from .portal_locale import tr as _portal_tr
+from pathlib import Path
+from html import escape
+from Components.Label import Label
+from Components.Pixmap import Pixmap
+from Components.ActionMap import ActionMap
+from Screens.Screen import Screen
+from enigma import eTimer,getDesktop,ePicLoad
+from .layout import PortalList
+from .engine import Portal
+from .infobar.infobar import ArtSlot
+
+def song_skin(width,height):
+    f=min(width/1920,height/1080,1.0);n=lambda x:round(x*f)
+    folder=Path(__file__).parent/'ui';suffix='fhd' if width>=1600 else 'hd'
+    def geo(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    out=['<screen name="WarderRadioSongPicker" position="center,center" size="%d,%d" flags="wfNoBorder" backgroundColor="#080808">'%(n(1190),n(650))]
+    def label(name,x,y,w,h,font,color='#eeeeee',alignment='left',static=False):
+        tag='eLabel' if static else 'widget';attr='text' if static else 'name'
+        out.append('<%s %s="%s" %s font="Regular;%d" halign="%s" valign="center" transparent="1" foregroundColor="%s" zPosition="2" />'%(tag,attr,escape(name,quote=True),geo(x,y,w,h),n(font),alignment,color))
+    for x,w,asset in ((12,354,'glass-panel-354'),(379,799,'glass-panel-801')):
+        out.append('<ePixmap pixmap="%s" %s zPosition="0" alphatest="blend" scale="1" />'%(escape(str(folder/(asset+'-'+suffix+'.png')),quote=True),geo(x,72,w,518)))
+    label('Skladba v YouTube',24,8,1142,53,35,'#d8c394','center',True)
+    label('song',27,88,324,74,26,'#eeeeee','center')
+    label('artist',27,166,324,48,23,'#d8c394','center')
+    label('cover_hint',45,229,288,288,22,'#bdbdbd','center')
+    out.append('<widget name="cover" %s zPosition="3" scale="1" alphatest="blend" />'%geo(45,229,288,288))
+    label('Vyberte verziu skladby',397,82,760,50,27,'#d8c394','left',True)
+    rh=max(24,n(72))
+    out.append('<widget name="results" position="%d,%d" size="%d,%d" transparent="1" scrollbarMode="showOnDemand" scrollbarForegroundColor="#b89b56" scrollbarBackgroundColor="#211d16" scrollbarWidth="%d" selectionPixmap="%s" zPosition="2" />'%(n(392),n(138),n(769),6*rh,max(6,n(12)),escape(str(folder/('selected-'+suffix+'.png')),quote=True)))
+    out.append('<eLabel %s zPosition="1" backgroundColor="#b89b56" />'%geo(24,603,1142,2))
+    label('status',28,607,720,38,23,'#d8c394')
+    label('OK: Prehrať  •  EXIT: Späť',751,607,410,38,23,'#eeeeee','right',True)
+    return ''.join(out)+'</screen>',rh,f
+
+class RadioSongPicker(Screen):
+    """Reuse only existing YouTube search and selected-result actions, not its shell."""
+    def __init__(self,session,source,registry,play_handler,artist,title,cover,guard,suspend):
+        d=getDesktop(0).size();self.skin,rh,f=song_skin(d.width(),d.height())
+        Screen.__init__(self,session)
+        self.portal=Portal((source,),registry,fixture_mode=False);self.source=source
+        self.play_handler=play_handler;self.guard=guard;self.suspend=suspend
+        self.query=(artist+' '+title)[:150];self.rows=();self.selected_id=None;self.playing=False;self.finished=False;self.stale=False
+        self['song']=Label(title);self['artist']=Label(artist);self['status']=Label(_portal_tr('Vyhľadávam…'));self['cover_hint']=Label(_portal_tr('Obal nie je dostupný'))
+        self['cover']=Pixmap();self['cover'].hide();self.cover_path=cover
+        self.slot=ArtSlot(self['cover'],ePicLoad,lambda:self['cover_hint'].hide())
+        self['results']=PortalList(rh,f);self['results'].set_rows(())
+        self['actions']=ActionMap(['OkCancelActions','DirectionActions','ColorActions','NavigationActions'],{'ok':self.select,'green':self.select,'cancel':self.close,'red':self.close,'up':self['results'].up,'down':self['results'].down,'pageUp':lambda:self['results'].page_move(-1),'pageDown':lambda:self['results'].page_move(1)},-5)
+        self.timer=eTimer();self.timer.callback.append(self.poll);self.timer.start(150,False)
+        self.onLayoutFinish.append(self.layout_ready);self.onClose.append(self.stop)
+        if not self.portal.activate(source.id):self['status'].setText(_portal_tr('YouTube nie je dostupný'))
+    def layout_ready(self):
+        if self.cover_path:self.slot.load(self.cover_path)
+    def _current(self):
+        if self.finished or self.stale:return False
+        try:valid=bool(self.guard())
+        except Exception:valid=False
+        if not valid:
+            self.stale=True;self.portal.worker.cancel();self.portal.pending=None
+            self.rows=();self['results'].set_rows(());self['status'].setText(_portal_tr('Skladba sa zmenila. EXIT a stlačte modré znova.'))
+        return valid
+    def select(self):
+        if self.playing or self.portal.pending or not self._current():return
+        idx=self['results'].getSelectedIndex()
+        if type(idx) is not int or not 0<=idx<len(self.rows):return
+        item=self.rows[idx]
+        if self.portal.choose(item.id,'row'):
+            self.selected_id=item.id.split(':')[1] if item.id.startswith('video:') else None
+            self['status'].setText(_portal_tr('Pripravujem výber…'))
+    def poll(self):
+        if self.playing or not self._current():return
+        if not self.portal.poll():return
+        if self.portal.error:
+            self.selected_id=None;self['status'].setText(_portal_tr('YouTube nie je dostupný'));return
+        result=self.portal.take_action()
+        if result is not None:
+            action,source,page=result
+            # Only a previously explicitly selected, unchanged result may
+            # dispatch the existing user-controlled player action.
+            if action.kind!='play' or not self.selected_id or page.id!='yt:video:'+self.selected_id or not self._current():
+                if action.kind=='play':self.portal.worker.retire(action.payload.owner)
+                return
+            self.selected_id=None;self.playing=True;self.suspend(True)
+            # Radio's already resolved, track-owned local cover takes priority;
+            # if missing, the chosen video's own existing thumbnail loader stays.
+            if self.cover_path and Path(self.cover_path).is_file() and not Path(self.cover_path).is_symlink():
+                from dataclasses import replace
+                local=self.cover_path;fallback=action.payload.artwork_loader
+                def artwork(stop):
+                    if stop.is_set():return ''
+                    if Path(local).is_file() and not Path(local).is_symlink():return local
+                    return fallback(stop) if fallback else ''
+                action=replace(action,payload=replace(action.payload,artwork_loader=artwork))
+            try:
+                if getattr(self.play_handler,'supports_close_callback',False):
+                    self.play_handler(self.session,action,source,on_close=lambda *a:self.close())
+                else:raise ValueError('Player unavailable')
+            except Exception:
+                self.suspend(False);self.playing=False;self.portal.worker.retire(action.payload.owner);self['status'].setText(_portal_tr('Prehrávač nie je dostupný'))
+            return
+        page=self.portal.page
+        if page.id=='yt:home':
+            if not self.portal.search(self.source,page,self.query):self['status'].setText(_portal_tr('Vyhľadávanie nie je dostupné'))
+            return
+        if self.selected_id and page.id=='yt:video:'+self.selected_id:
+            play='play:'+self.selected_id
+            if any(x.id==play and x.enabled for x in page.rows) and self.portal.choose(play,'row'):
+                self['status'].setText(_portal_tr('Otváram prehrávač…'));return
+            self.selected_id=None;self['status'].setText(_portal_tr('Táto verzia nie je dostupná'));return
+        self.rows=tuple(x for x in page.rows if x.id.startswith('video:') or x.id=='yt:more')
+        self['results'].set_rows(self.rows)
+        self['status'].setText(_portal_tr('Vyberte správnu verziu skladby') if self.rows else _portal_tr('Žiadne dostupné výsledky'))
+    def stop(self):
+        if self.finished:return
+        self.finished=True;self.timer.stop();self.slot.clear();self.portal.close();self.suspend(False)

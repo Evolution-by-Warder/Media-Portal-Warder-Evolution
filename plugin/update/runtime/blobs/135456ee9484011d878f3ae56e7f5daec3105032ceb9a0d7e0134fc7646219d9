@@ -1,0 +1,80 @@
+"""Resolve a named operator's public camera page at tune time, without storing session URLs."""
+from html import unescape
+import json
+import re
+from urllib.parse import parse_qs
+
+from .preview_hls import PublicFetch, checked_url
+
+_WETMET='api.wetmet.net'
+_HDONTAP='hdontap.com'
+_WETMET_UID=re.compile(r'[a-f0-9]{32}')
+_HDONTAP_ID=re.compile(r'/stream/[0-9]{1,9}/[a-z0-9-]+/?')
+
+def validate_camera_page(value):
+    p=checked_url(value)
+    if p.port not in (None,443) or p.fragment:
+        raise ValueError('Unexpected public camera URL')
+    if p.hostname==_WETMET and p.path=='/widgets/stream/frame.php':
+        if not re.fullmatch(r'uid=[a-f0-9]{32}',p.query):
+            raise ValueError('Unexpected WetMet widget')
+        return 'wetmet'
+    if p.hostname==_HDONTAP and _HDONTAP_ID.fullmatch(p.path) and not p.query:
+        return 'hdontap'
+    raise ValueError('Unsupported public live camera')
+
+def _strings(value):
+    if isinstance(value,str):
+        yield value
+    elif isinstance(value,list):
+        for v in value:
+            yield from _strings(v)
+    elif isinstance(value,dict):
+        for v in value.values():
+            yield from _strings(v)
+
+def _media_url(resolver, page_html):
+    if resolver=='wetmet':
+        matches=re.findall(r"\bvar\s+vurl\s*=\s*'([^'\r\n]{1,2048})'",page_html)
+    elif resolver=='hdontap':
+        m=re.search(r'<script\s+id="player-data"\s+type="application/json">(.*?)</script>',page_html,re.S)
+        if not m:
+            raise ValueError('No public HDOnTap player configuration')
+        matches=[s for s in _strings(json.loads(m[1])) if s.startswith('https://live.hdontap.com/') and '.m3u8?' in s]
+    else:
+        raise ValueError('Unsupported public live camera')
+    urls=[]
+    for entry in dict.fromkeys(matches):
+        url=unescape(entry); p=checked_url(url)
+        if p.port not in (None,443) or p.fragment:
+            continue
+        if resolver=='wetmet':
+            if not (re.fullmatch(r'wms-prod-[0-9]{1,3}\.wetmet\.net',p.hostname or '')
+                    and re.fullmatch(r'/live/[0-9-]+/playlist\.m3u8',p.path)
+                    and re.fullmatch(r'wmsAuthSign=[A-Za-z0-9+/=%_-]{8,1024}',p.query)):
+                continue
+        else:
+            q=parse_qs(p.query,strict_parsing=True)
+            if not (p.hostname=='live.hdontap.com'
+                    and re.fullmatch(r'/hls/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.stream/playlist\.m3u8',p.path)
+                    and set(q)=={'t','e'} and len(q['t'])==len(q['e'])==1
+                    and re.fullmatch(r'[A-Za-z0-9_-]{8,300}',q['t'][0])
+                    and re.fullmatch(r'[0-9]{10}',q['e'][0])):
+                continue
+        urls.append(url)
+    if len(urls)!=1:
+        raise ValueError('No unique HLS stream declared by the public player')
+    return urls[0]
+
+def resolve_camera_page(page, stop, fetch=None):
+    if stop.is_set():
+        raise InterruptedError()
+    resolver=validate_camera_page(page)
+    host=checked_url(page).hostname
+    fetch=fetch or PublicFetch(host_allowed=lambda h:h==host,budget=4,redirects=False)
+    effective,raw=fetch(page,512*1024,stop)
+    if stop.is_set():
+        raise InterruptedError()
+    if effective!=page or len(raw)>512*1024:
+        raise ValueError('Unexpected public camera response')
+    return _media_url(resolver,raw.decode('utf-8','replace'))

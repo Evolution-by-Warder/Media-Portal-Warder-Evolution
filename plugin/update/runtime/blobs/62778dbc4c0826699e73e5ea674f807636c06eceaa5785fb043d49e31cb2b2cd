@@ -1,0 +1,57 @@
+"""JOJ 24: use only the fresh original address issued by its public player."""
+import json
+import re
+from time import time
+from urllib.parse import parse_qs, urlsplit
+
+from .preview_hls import PublicFetch
+
+PLAYER = "https://media.joj.sk/embed/03f227a4-ead6-4cca-af74-437c64462f27/080297fa-3ed8-41c2-a220-94166d540c9b?autoplay=1"
+STATION = "web:joj24"
+HOST = "live.cdn.joj.sk"
+PATH = "/live/joj_news.m3u8"
+MAX = 512 * 1024
+SRC = re.compile(r'\bvar\s+src\s*=\s*\{\s*"hls"\s*:\s*("(?:[^"\\]|\\.)+")')
+
+
+def is_joj_live(row):
+    return bool(row and row[0] == STATION and row[3].get("web_page") == PLAYER)
+
+
+def station_url(page, now=None):
+    if len(page) > MAX:
+        raise ValueError("Oversized JOJ player response")
+    match = SRC.search(page.decode("utf-8-sig"))
+    if not match:
+        raise ValueError("No HLS source in official JOJ player")
+    url = json.loads(match[1])
+    if not url.isascii() or len(url)>2048 or any(ord(c)<=32 or ord(c)==127 for c in url) or "\\" in url:
+        raise ValueError("Invalid JOJ URL")
+    u = urlsplit(url)
+    if (u.scheme, u.netloc, u.path, u.fragment)!=("https",HOST,PATH,""):
+        raise ValueError("Unexpected JOJ stream origin")
+    q = parse_qs(u.query)
+    expiry = q.get("exp", [])
+    if len(expiry)!=1 or not expiry[0].isdigit() or len(expiry[0])>12 or int(expiry[0]) <= (time() if now is None else now):
+        raise ValueError("Expired JOJ source")
+    return url
+
+
+def resolve_stream(stop, fetch=None, now=None, *, allow_finite=False):
+    request = fetch or PublicFetch(host_allowed=lambda h: h in {"media.joj.sk", HOST})
+    if stop.is_set():
+        raise InterruptedError()
+    effective, page = request(PLAYER, MAX, stop)
+    if effective != PLAYER or stop.is_set():
+        raise ValueError("Unexpected JOJ player response")
+    url = station_url(page, now)
+    effective, body = request(url, MAX, stop)
+    if effective != url or stop.is_set():
+        raise ValueError("Unexpected JOJ playlist response")
+    lines = body.decode("utf-8-sig").splitlines()
+    if (not lines or lines[0].strip()!="#EXTM3U"
+            or not any(x.startswith(("#EXT-X-STREAM-INF:", "#EXTINF:")) for x in lines)
+            or any(x.startswith(("#EXT-X-SESSION-KEY:","#EXT-X-KEY:")) for x in lines)
+            or (not allow_finite and any(x.startswith("#EXT-X-ENDLIST") for x in lines))):
+        raise ValueError("JOJ did not return an unprotected live playlist")
+    return url

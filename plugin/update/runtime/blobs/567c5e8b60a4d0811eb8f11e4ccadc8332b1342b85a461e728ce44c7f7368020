@@ -1,0 +1,55 @@
+"""Bounded subprocess interface for vendored public-only YouTube resolver."""
+import json,subprocess,sys,re
+from pathlib import Path
+from .vendor.resolver import validate_stream_url,video_page_url,ResolverError
+from .portal_settings import QUALITIES
+WORKER=Path(__file__).resolve().parent/'vendor'/'youtube_engine'/'worker.py'
+class Candidate(tuple):
+    """Backward-compatible pair; alternative audio addresses remain private."""
+    def __new__(cls,url,kind,tracks=(),audio_id=''):
+        obj=super().__new__(cls,(url,kind));obj.tracks=tuple(tracks);obj.audio_id=audio_id;return obj
+    def __repr__(self):return 'Candidate(service_type=%d)'%self[1]
+
+def available():return WORKER.is_file()
+def resolve_candidates(video_id,quality='2160',runner=subprocess.run,dash=False,audio_language='original'):
+    video_page_url(video_id)
+    from .portal_settings import AUDIO_LANGUAGES
+    if quality not in QUALITIES or audio_language not in dict(AUDIO_LANGUAGES):raise ValueError('Invalid quality or audio language')
+    try:
+        argv=[sys.executable,'-I','-B',str(WORKER),video_id,quality,'1' if dash else '0']
+        if audio_language!='original':argv.append(audio_language)
+        out=runner(argv,
+                   stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                   timeout=35,check=False)
+        if out.returncode!=0 or len(out.stdout)>512*1024:raise ValueError()
+        rows=json.loads(out.stdout)
+        if not isinstance(rows,list) or not 1<=len(rows)<=8:raise ValueError()
+        candidates=[];seen=set()
+        for row in rows:
+            if not isinstance(row,dict) or not {'url','service_type'}<=row.keys():raise ValueError()
+            kind=row['service_type'];address=row['url']
+            if not isinstance(address,str) or len(address)>8192:raise ValueError()
+            parts=address.split('&suburi=')
+            if kind==4097 and len(parts)==1:pass
+            elif kind==5002 and dash and len(parts)==2:pass
+            else:raise ValueError()
+            for part in parts:validate_stream_url(part)
+            if (address,kind) not in seen:
+                seen.add((address,kind));tracks=[];ids=set();current=''
+                for track in row.get('audio_tracks',[]) if kind==5002 else ():
+                    if not isinstance(track,dict):continue
+                    ident,name,url=track.get('id'),track.get('name'),track.get('url')
+                    if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}',ident) or ident in ids or not isinstance(name,str) or not name.strip() or not all(c.isprintable() for c in name) or not isinstance(url,str) or '&suburi=' in url:continue
+                    try:validate_stream_url(url)
+                    except ResolverError:continue
+                    ids.add(ident);tracks.append((ident,name[:120],url))
+                    if ident==row.get('audio_id') and url==parts[1]:current=ident
+                candidates.append(Candidate(address,kind,tracks if current else (),current))
+        if not candidates:raise ValueError()
+        return tuple(candidates)
+    except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+        raise ResolverError('Verejné video nemá dostupný kompatibilný stream.') from None
+
+def resolve(video_id,quality='2160',runner=subprocess.run):
+    """Backward-compatible single native video URI."""
+    return resolve_candidates(video_id,quality,runner,dash=False)[0][0]

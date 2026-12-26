@@ -1,0 +1,8 @@
+"""Use the existing Warder rounded confirmation skin, not a system dialog."""
+from ..portal_locale import tr as _portal_tr
+from ..radio_menu import RadioDeleteConfirm
+class AccountDeleteConfirm(RadioDeleteConfirm):
+    def __init__(self,session,title):
+        super().__init__(session,title)
+        self['heading'].setText(_portal_tr('Odstrániť účet'))
+        self['question'].setText(_portal_tr('Odstrániť tento IPTV účet?'))

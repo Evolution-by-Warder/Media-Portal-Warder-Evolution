@@ -1,0 +1,8 @@
+"""Existing Warder confirmation visuals; exact local medium and companion count."""
+from .portal_locale import tr as _portal_tr
+from .radio_menu import RadioDeleteConfirm
+class LocalDeleteConfirm(RadioDeleteConfirm):
+    def __init__(self,session,title,count):
+        super().__init__(session,title)
+        self['heading'].setText(_portal_tr('Zmazať médium'))
+        self['question'].setText(_portal_tr('Zmazať médium a %d pomocných súborov?')%(max(0,count-1)))

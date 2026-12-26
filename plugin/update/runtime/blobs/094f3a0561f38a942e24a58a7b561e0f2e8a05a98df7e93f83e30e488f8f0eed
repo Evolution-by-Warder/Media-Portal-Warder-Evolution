@@ -1,0 +1,507 @@
+"""Public YouTube adapter for the common native Media Portal. No standalone UI."""
+import re,json
+from threading import Event,Thread,Lock
+from time import time
+from pathlib import Path
+from hashlib import sha256
+from .library import Library
+from urllib.parse import urlencode,urlsplit
+from urllib.request import build_opener,HTTPRedirectHandler
+from .vendor import home_feed,search_backend,resolver,data_auth,api,subscriptions_auth,subscriptions_api
+from . import bundled,portal_settings
+from .vendor.home_categories import HOME_CATEGORIES,rotating_categories
+from ..model import Source,Item,Page,Action,MediaSource
+class Cancelled(RuntimeError):pass
+_HOME_VARIETY_LOCK=Lock()
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+def public_opener(req,timeout):
+    """No credentials and no redirects. Permit only fixed public video page origin."""
+    u=urlsplit(req.full_url)
+    if (u.scheme!="https" or u.hostname not in ("www.youtube.com","youtube.com")
+        or u.port not in (443,None) or u.username or u.password or u.fragment):
+        raise ValueError("Unsupported public YouTube URL")
+    return build_opener(NoRedirect()).open(req,timeout=timeout)
+def plain(s,limit=160):
+    return re.sub(r"https?://[^\s]+","[odkaz]", " ".join(str(s or "").split()), flags=re.I)[:limit]
+def check(cancel,closed=False):
+    if closed or cancel.is_set():raise Cancelled("Cancelled")
+class PublicBackend:
+    """Independent pure public browse/search and optional installed muxed resolver."""
+    def __init__(self,opener=public_opener,which=None,runner=None,settings_path=portal_settings.PATH):
+        self.opener=opener;self.which=which;self.runner=runner;self.settings_path=settings_path;self.subscribed_channels=()
+    def playable(self):
+        return bundled.available()
+    def signed_in(self):return data_auth.account_available()
+    def _legacy_api_key(self):
+        from ..legacy_transition import _read
+        from pathlib import Path
+        import re
+        try:
+            raw=_read(Path(self.settings_path).parent/'api.key')
+            value=raw.decode('ascii').strip() if raw and len(raw)<=256 else ''
+            return value if re.fullmatch(r'[A-Za-z0-9_-]{20,160}',value) else ''
+        except (OSError,ValueError,UnicodeError):return ''
+    def _api_page(self,kind,value,token,cancel):
+        from .public_pages import VideoPage
+        check(cancel)
+        response=home_feed.popular_videos_page(category_id=value,page_token=token) if kind=='chart' else api.search_videos(value,api_key=self._legacy_api_key(),page_token=token)
+        check(cancel);cursor=response.get('next_page_token','')
+        return VideoPage(tuple(response['items']),'official:'+json.dumps((kind,value,cursor)) if cursor else '',total=response.get('total_results'))
+    def _home_opener(self,cancel):
+        def open_page(request,timeout=8):
+            from urllib.error import HTTPError
+            check(cancel)
+            try:return self.opener(request,timeout=timeout)
+            except HTTPError as exc:
+                # Preserve access/rate denials through the old engine's generic
+                # SearchError fallback; never try a different path after denial.
+                if exc.code in (401,403,429):raise ValueError('YouTube request denied: HTTP %d'%exc.code) from None
+                raise
+        return open_page
+    def _home_result(self,category,result,cancel,initial=False):
+        from .public_pages import VideoPage
+        from .vendor.home_personalization import PUBLIC_HOME_VARIETY,dedupe_videos
+        check(cancel);raw=result.get('items') or ();rows=dedupe_videos(raw,limit=max(1,len(raw)))
+        if category=='0' and initial:
+            with _HOME_VARIETY_LOCK:
+                check(cancel);rows=PUBLIC_HOME_VARIETY.arrange(rows,6);PUBLIC_HOME_VARIETY.remember(rows,6)
+        cursor=result.get('next_page_token') or ''
+        return VideoPage(tuple(rows),'category:'+json.dumps((category,cursor)) if cursor else '',category=category,total=result.get('total_results'))
+    def browse(self,category,cancel):
+        check(cancel)
+        if category not in home_feed.PUBLIC_QUERIES:raise ValueError('Invalid category')
+        # Original standalone Home was intentionally public even for signed-in
+        # visitors; personalized subscriptions remain a separate section.
+        opener=self._home_opener(cancel)
+        if category=='0':
+            from .vendor.home_personalization import PUBLIC_HOME_VARIETY
+            with _HOME_VARIETY_LOCK:topic=PUBLIC_HOME_VARIETY.next_topic(len(home_feed.HOME_DISCOVERY_TOPICS),time())
+            result=home_feed.public_discovery_home_page(topic,opener=opener)
+        else:result=home_feed.public_category_page(category,opener=opener)
+        return self._home_result(category,result,cancel,initial=True)
+    def search(self,term,cancel):
+        check(cancel)
+        if self.signed_in() or self._legacy_api_key():return self._api_page('search',term,'',cancel)
+        # Native public search path: exact Warder HTML parser, single bounded request.
+        # Avoid implicit yt-dlp installation or fallback to another route on denial.
+        url=home_feed.PUBLIC_SEARCH_URL+urlencode({"search_query":term})
+        from .public_pages import first
+        rows=first(url,'search',self.opener,cancel)
+        check(cancel);return rows
+    def channel(self,channel,cancel):
+        check(cancel)
+        if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}",channel):raise ValueError("Invalid YouTube channel")
+        if self.signed_in():
+            token=subscriptions_auth.access_token();playlists=subscriptions_api.uploads_playlists([channel],token);check(cancel)
+            if channel in playlists:return self._uploads_page(playlists[channel],'',cancel,access_token=token)
+        from .public_pages import first
+        rows=first("https://www.youtube.com/channel/"+channel+"/videos","browse",self.opener,cancel)
+        check(cancel);return rows
+    def _uploads_page(self,playlist,token,cancel,access_token=None):
+        from .public_pages import VideoPage
+        check(cancel);data=subscriptions_api.playlist_videos_page(playlist,access_token or subscriptions_auth.access_token(),page_token=token);check(cancel)
+        nxt=data.get('next_page_token') or ''
+        return VideoPage(tuple(data['items']),'uploads:'+json.dumps((playlist,nxt)) if nxt else '',total=data.get('total_results'))
+    def video_next(self,cursor,cancel):
+        if cursor.startswith('uploads:'):
+            playlist,token=json.loads(cursor[8:]);return self._uploads_page(playlist,token,cancel)
+        if cursor.startswith('category:'):
+            category,token=json.loads(cursor[9:]);check(cancel)
+            result=home_feed.public_category_page(category,page_token=token,opener=self._home_opener(cancel))
+            return self._home_result(category,result,cancel)
+        if cursor.startswith('recent:'):return self.recent(cancel,int(cursor[7:]))
+        if cursor.startswith('official:'):
+            kind,value,token=json.loads(cursor[9:]);return self._api_page(kind,value,token,cancel)
+        from .public_pages import more
+        return more(cursor,self.opener,cancel)
+    def playlist(self,ident,cancel):
+        from .playlist import first
+        return first(ident,self.opener,cancel)
+    def playlist_next(self,cursor,cancel):
+        from .playlist import more
+        return more(cursor,self.opener,cancel)
+    def resolve(self,video_id,cancel):
+        check(cancel)
+        if not self.playable():raise RuntimeError("YouTube resolver is unavailable")
+        kwargs={}
+        if self.runner is not None:kwargs["runner"]=self.runner
+        from ..video_capabilities import dash_available
+        settings=portal_settings.settings(self.settings_path)
+        if settings['audio_language']!='original':kwargs['audio_language']=settings['audio_language']
+        candidates=bundled.resolve_candidates(video_id,quality=settings['quality'],dash=dash_available() and settings['player']!='gst',**kwargs)
+        from .vendor.player_capabilities import prepare_player_streams
+        check(cancel);return prepare_player_streams(candidates,settings['player'])
+    def quality(self):return portal_settings.read(self.settings_path)
+    def save_quality(self,q):return portal_settings.save(q,self.settings_path)
+    def settings(self):return portal_settings.settings(self.settings_path)
+    def save_option(self,key,value):return portal_settings.save_option(key,value,self.settings_path)
+    def subscriptions(self,cancel):
+        check(cancel);token=subscriptions_auth.access_token();result=subscriptions_api.subscriptions_list(token,limit=500,with_metadata=True)
+        self.subscribed_channels=tuple(x['channel_id'] for x in result['channels'] if x.get('channel_id'));check(cancel);return result
+    def recent(self,cancel,batch=0):
+        from datetime import date
+        from .public_pages import VideoPage
+        from .vendor.home_personalization import dedupe_videos
+        if not self.subscribed_channels:self.subscriptions(cancel)
+        available=self.subscribed_channels
+        if not available:return VideoPage(())
+        batches=(len(available)+11)//12;depth,group=divmod(batch,batches)
+        if depth>=67:return VideoPage(())
+        first=(date.today().toordinal()*12)%len(available);start=group*12
+        ids=[available[(first+j)%len(available)] for j in range(start,min(start+12,len(available)))]
+        lower,upper=depth*3,min(200,(depth+1)*3)
+        token=subscriptions_auth.access_token();playlists=subscriptions_api.uploads_playlists(ids,token);rows=[]
+        for cid in ids:
+            check(cancel);playlist=playlists.get(cid)
+            if playlist:
+                try:rows.extend(subscriptions_api.playlist_videos(playlist,token,limit=upper)[lower:upper])
+                except subscriptions_api.SubscriptionsApiError:continue
+        rows.sort(key=lambda v:(v.get('published_at') or '',v.get('video_id') or ''),reverse=True)
+        more=batch+1<67*batches and (depth==0 or bool(rows))
+        return VideoPage(tuple(dedupe_videos(rows,limit=max(96,len(rows)))),'recent:'+str(batch+1) if more else '')
+    def metadata(self,vid,cancel):
+        from .vendor.video_metadata import fetch_video_info
+        check(cancel);result=fetch_video_info(vid) if self.signed_in() else {};check(cancel);return result
+
+class YouTubeController:
+    def __init__(self,source,backend=None,library=None):
+        if source.module!="youtube":raise ValueError("Invalid source module")
+        self.source=source;self.backend=backend or PublicBackend();self.closed=False
+        self.library=library or Library(Path(getattr(self.backend,'settings_path',portal_settings.PATH)).parent/'library.json');self.details={};self.playlist_pages={};self.video_pages={};self.sync_stop=Event();self.sync_thread=None;self.sync_done=False;self.sync_error=False;self.categories=rotating_categories()
+    def signed_in(self):return bool(getattr(self.backend,'signed_in',lambda:False)())
+    def menu(self):
+        rows=(Item("yt-videos","Domov"),Item("yt-search","Hľadať"),Item("yt-subscriptions","Odbery"),Item("yt-history","História"),Item("yt-favourites","Obľúbené"))
+        if not self.signed_in():rows+=(Item("yt-channels","Moje kanály"),)
+        return rows+(Item("yt-settings","Nastavenia"),)
+    def _home(self,all_categories=False):
+        names={"0":"Všetko","10":"Hudba","20":"Hry","17":"Šport","24":"Zábava","25":"Správy","28":"Technológie","26":"Návody a štýl","15":"Zvieratá","19":"Cestovanie a udalosti","22":"Ľudia a blogy","23":"Komédia","27":"Vzdelávanie","1":"Filmy a animácia"}
+        cats=HOME_CATEGORIES if all_categories else self.categories
+        rows=tuple(Item('cat:'+k,names.get(k,v),badge='YT') for k,v in cats)
+        return Page('yt:home','Domov','YouTube',self.menu(),rows,'yt-videos','Vyberte kategóriu')
+    def open(self,cancel):
+        self._check(cancel)
+        return self._home()
+    def _sync_likes(self):
+        if self.sync_thread is not None:return
+        try:
+            from .vendor.video_ratings import can_like
+            from .vendor.favourites_sync import sync_youtube_favourites
+            if not isinstance(self.backend,PublicBackend) or not can_like():return
+        except Exception:return
+        def run():
+            try:sync_youtube_favourites(merge=self.library.merge,cancelled=self.sync_stop)
+            except Exception:self.sync_error=True
+            finally:self.sync_done=True
+        self.sync_thread=Thread(target=run,daemon=True,name='warder-youtube-likes');self.sync_thread.start()
+    def _check(self,cancel):check(cancel,self.closed)
+    def _rows(self,rows,cancel):
+        self._check(cancel)
+        results=[];seen=set()
+        for row in rows:
+            if not isinstance(row,dict):continue
+            vid=row.get("video_id")
+            if not isinstance(vid,str) or not home_feed.VIDEO_ID.fullmatch(vid) or vid in seen:continue
+            seen.add(vid)
+            title=plain(row.get("title")) or "YouTube video";channel=plain(row.get("channel")) or "YouTube"
+            channel_id=row.get("channel_id")
+            valid_channel=isinstance(channel_id,str) and re.fullmatch(r"UC[A-Za-z0-9_-]{22}",channel_id)
+            # Stable IDs contain only public canonical IDs; no URL/token stored.
+            ident="video:"+vid+((":"+channel_id) if valid_channel else "")
+            results.append(Item(ident,title,channel,"LIVE" if row.get("is_live") is True else "YT","",(("Zdroj","YouTube"),("Kanál",channel)),contexts=("details","manage")))
+        self._check(cancel);return tuple(results)
+    def _list(self,title,rows,cancel,active,replace_current=False,seen=()):
+        from .public_pages import VideoPage
+        cursor=rows.cursor if isinstance(rows,VideoPage) else '';raw=rows.rows if isinstance(rows,VideoPage) else rows
+        seen=set(seen);filtered=[]
+        for r in raw:
+            if not isinstance(r,dict) or r.get('video_id') in seen:continue
+            v=r.get('video_id')
+            if not isinstance(v,str) or not home_feed.VIDEO_ID.fullmatch(v):continue
+            seen.add(v);filtered.append(r)
+        items=list(self._rows(filtered,cancel));count=len(items)
+        if cursor:items.append(Item('yt:more','Ďalšia strana',badge='→'))
+        page=Page('yt:list',plain(title),'YouTube · verejný obsah',self.menu(),tuple(items),active,
+                    '%d videí'%count if count else 'Žiadne dostupné videá',replace_current=replace_current)
+        self.video_pages[id(page)]=(page,cursor,tuple(seen),title,frozenset(),rows.total if isinstance(rows,VideoPage) else None)
+        while len(self.video_pages)>64:self.video_pages.pop(next(iter(self.video_pages)))
+        return page
+    def search(self,page,term,cancel):
+        self._check(cancel)
+        if not isinstance(term,str) or not term.strip() or len(term.strip())>160 or any(ord(x)<32 for x in term):
+            raise ValueError("Neplatný výraz")
+        return self._list("Hľadané: "+term.strip(),self.backend.search(term.strip(),cancel),cancel,"yt-search")
+    def search_radio_track(self,page,query,cancel):
+        """Use Radio 0.2.27's original organic metadata ordering, not UI filtering."""
+        self._check(cancel)
+        if not isinstance(query,str) or not query.strip() or len(query)>500 or any(ord(x)<32 for x in query):
+            raise ValueError('Neplatný výraz')
+        from .public_pages import _read
+        from ..radio_song_search import search_results,USER_AGENT
+        from urllib.request import Request
+        url=home_feed.PUBLIC_SEARCH_URL+urlencode({'search_query':query,'hl':'en'})
+        document=_read(self.backend.opener,Request(url,headers={'User-Agent':USER_AGENT,'Accept-Language':'en-US,en;q=0.9'}),cancel)
+        return self._list('Hľadané: '+query,search_results(document.decode('utf-8','replace')),cancel,'yt-search')
+    def _playlist_list(self,result,cancel,title=None,seen=()):
+        from .playlist import PlaylistPage
+        if not isinstance(result,PlaylistPage):raise ValueError('Invalid playlist page')
+        title=plain(title or result.title) or 'YouTube playlist';seen=set(seen);rows=[]
+        for row in result.rows:
+            if row['video_id'] not in seen and len(rows)<200 and len(seen)<4000:seen.add(row['video_id']);rows.append(row)
+        items=list(self._rows(rows,cancel))
+        if rows and self.backend.playable():items.insert(0,Item('yt:playlist-play','Prehrať túto stranu',badge='▶'))
+        favourite=any(r['playlist_id']==result.id for r in self.library.read()['playlists'])
+        items.append(Item('yt:playlist-toggle','Odstrániť z mojich playlistov' if favourite else 'Pridať do mojich playlistov',badge='★'))
+        if result.cursor is not None and len(seen)<4000:items.append(Item('yt:playlist-next','Ďalšia strana',badge='→'))
+        page=Page('yt:playlist:'+result.id,title,'YouTube · verejný playlist',self.menu(),tuple(items),'yt-videos',str(len(rows))+' videí')
+        self.playlist_pages[id(page)]=(page,result,title,tuple(seen),tuple(rows))
+        while len(self.playlist_pages)>64:self.playlist_pages.pop(next(iter(self.playlist_pages)))
+        return page
+    def search_playlist(self,page,term,cancel):
+        self._check(cancel)
+        from .playlist import playlist_id
+        return self._playlist_list(self.backend.playlist(playlist_id(term),cancel),cancel)
+    def _video_action(self,row,cancel,remaining=()):
+        from .library import video
+        row=video(row);self._check(cancel);candidates=self.backend.resolve(row['video_id'],cancel);self._check(cancel);library=self.library
+        if isinstance(candidates,str):candidates=((resolver.validate_stream_url(candidates),4097),)
+        from .thumbnail import load
+        def next_video(stop):return self._video_action(remaining[0],stop,remaining[1:])
+        def payload(index):
+            candidate=candidates[index];url,kind=candidate
+            def alternate(stop):return None if stop.is_set() else payload(index+1)
+            return MediaSource(url,'video',public=True,service_type=kind,on_confirmed=lambda:library.played(row),next_loader=next_video if remaining else None,artwork_loader=lambda stop:load(row['video_id'],stop),retry_loader=alternate if index+1<len(candidates) else None,video_channel=row.get('channel',''),video_live=row.get('is_live') is True,video_audio_tracks=getattr(candidate,'tracks',()),video_audio_id=getattr(candidate,'audio_id',''))
+        return Action('play',row['title'],payload(0))
+    def row(self,page,item):
+        if not any(x.id==item.id for x in page.rows) or not item.id.startswith('video:'):raise ValueError('Stale video selection')
+        parts=item.id.split(':')
+        return {'video_id':parts[1],'title':item.title,'channel':item.subtitle,'channel_id':parts[2] if len(parts)==3 else '', 'is_live':item.badge=='LIVE'}
+    def play_selected(self,page,item,cancel):
+        return self._video_action(self.row(page,item),cancel)
+    def refresh_saved(self,page,cancel):
+        key='favourites' if page.active_menu=='yt-favourites' else 'history'
+        return self._list('Obľúbené' if key=='favourites' else 'História',self.library.read()[key],cancel,page.active_menu,replace_current=True)
+    def _saved_queue(self,kind,cancel,resume=False,start=None):
+        from .vendor.playlist_queue import PlaybackQueue,load_queue
+        path=self.library.path.with_name('playlist-resume.json');rows=self.library.read()[kind]
+        if resume:
+            saved=load_queue(path)
+            if saved is None or saved.kind!=kind:raise ValueError('No saved playlist')
+            queue=saved.reconcile(rows)
+            if queue is None:raise ValueError('No remaining items')
+        else:
+            index=next((i for i,v in enumerate(rows) if v['video_id']==start),0);queue=PlaybackQueue(rows,index,kind)
+        queue.save(path)
+        # Exact old playback order with persisted current position. Only
+        # resolve one item at a time (no bulk network/playback activity).
+        def resolve(stop):
+            current=queue.current;action=self._video_action(current,stop)
+            from dataclasses import replace
+            orig=action.payload.on_confirmed
+            def confirmed():
+                if orig:orig()
+                queue.save(path)
+            def following(next_stop):
+                if not queue.advance():return None
+                queue.save(path);return resolve(next_stop)
+            return replace(action,payload=replace(action.payload,on_confirmed=confirmed,next_loader=following if queue.index+1<len(queue.items) else None))
+        return resolve(cancel)
+    def menu_options(self,page,item):
+        rows=[];video=bool(item and item.id.startswith('video:'))
+        if video:
+            row=self.row(page,item);state=self.library.read()
+            fav=any(x['video_id']==row['video_id'] for x in state['favourites'])
+            rows.extend((Item('yt-play','Prehrať'),Item('yt-info','Informácie o videu'),Item('yt-fav','Odstrániť z obľúbených' if fav else 'Pridať k obľúbeným')))
+            if row['channel_id']:
+                saved=any(x['channel_id']==row['channel_id'] for x in state['channels'])
+                rows.append(Item('yt-channel','Videá kanála'))
+                if not self.signed_in():rows.append(Item('yt-save-channel','Odstrániť z mojich kanálov' if saved else 'Pridať do mojich kanálov'))
+            from .vendor.video_ratings import can_like
+            if isinstance(self.backend,PublicBackend) and can_like():rows.append(Item('yt-like','Páči sa mi na YouTube'))
+        if item and item.id.startswith('channel:') and page.active_menu=='yt-channels' and not self.signed_in():rows.extend((Item('yt-open-channel','Videá kanála'),Item('yt-remove-channel','Odstrániť z mojich kanálov')))
+        if item and item.id.startswith('playlist:') and page.id=='yt:playlists':rows.extend((Item('yt-open-playlist','Otvoriť playlist'),Item('yt-remove-playlist','Odstrániť z mojich playlistov')))
+        if page.active_menu in ('yt-history','yt-favourites'):
+            if video:rows.append(Item('yt-remove','Odstrániť zo zoznamu'))
+            if page.rows:
+                rows.extend((Item('yt-queue','Prehrať celý zoznam'),Item('yt-queue-from','Prehrať od vybraného videa',enabled=video),Item('yt-queue-resume','Pokračovať v uloženom zozname'),Item('yt-clear','Vymazať celý zoznam')))
+        rows.extend((Item('yt-refresh','Obnoviť obsah'),Item('yt-search','Hľadať')))
+        return tuple(rows)
+    def perform(self,page,item,key,cancel):
+        self._check(cancel);valid={r.id for r in self.menu_options(page,item) if r.enabled}
+        if key not in valid:raise ValueError('Stale menu action')
+        row=self.row(page,item) if item and item.id.startswith('video:') else None
+        if key=='yt-play':return self._video_action(row,cancel)
+        if key=='yt-info':
+            from .vendor.video_info_display import format_video_info
+            try:details=self.backend.metadata(row['video_id'],cancel)
+            except Exception:details={}
+            return Action('youtube_info','Informácie o videu',tuple(format_video_info(row,details or None,translate=lambda k:{'Channel':'Kanál','Video ID':'ID videa','Duration':'Dĺžka','Views':'Zhliadnutia','Unknown':'Neznáme'}.get(k,k),note=None if details else 'Ďalšie údaje nie sú dostupné.').splitlines()),None)
+        if key=='yt-fav':self.library.toggle('favourites',row);return self.refresh_saved(page,cancel) if page.active_menu=='yt-favourites' else Action('youtube_notice','Obľúbené aktualizované')
+        if key=='yt-save-channel':
+            added=self.library.toggle('channels',row)
+            if page.active_menu=='yt-channels':return self.request(page,next(x for x in page.menu if x.id=='yt-channels'),'menu',cancel)
+            return Action('youtube_notice',plain(('Kanál pridaný: ' if added else 'Kanál odstránený: ')+row['channel']))
+        if key=='yt-channel':return self._list(row['channel'],self.backend.channel(row['channel_id'],cancel),cancel,page.active_menu)
+        if key in ('yt-open-channel','yt-open-playlist'):return self.request(page,item,'row',cancel)
+        if key in ('yt-remove-channel','yt-remove-playlist'):
+            kind='channels' if key=='yt-remove-channel' else 'playlists';self.library.remove(kind,item.id.split(':',1)[1]);nav=next(x for x in page.menu if x.id==page.active_menu);return self.request(page,nav,'menu',cancel)
+        if key=='yt-like':
+            from .vendor.video_ratings import like_and_save
+            result=like_and_save(row,store=lambda r:self.library.set_favourite(r,True))
+            return Action('youtube_notice','Páči sa mi uložené' if result.get('liked') else 'Hodnotenie nepotvrdené')
+        if key in ('yt-remove','yt-clear','yt-queue','yt-queue-from','yt-queue-resume'):
+            kind='history' if page.active_menu=='yt-history' else 'favourites'
+            if key=='yt-remove':self.library.remove(kind,row['video_id']);return self.refresh_saved(page,cancel)
+            if key=='yt-clear':self.library.clear(kind);return self.refresh_saved(page,cancel)
+            return self._saved_queue(kind,cancel,key=='yt-queue-resume',row['video_id'] if key=='yt-queue-from' else None)
+        if key=='yt-search':return Action('search','Hľadať na YouTube')
+        if key=='yt-refresh':
+            nav=next(x for x in page.menu if x.id==page.active_menu)
+            return self.request(page,nav,'menu',cancel)
+        raise ValueError('Unknown action')
+    def request(self,page,item,origin,cancel):
+        self._check(cancel)
+        items=page.rows if origin=="row" else page.menu if origin=="menu" else ()
+        if not any(row.id==item.id and row.enabled for row in items):raise ValueError("Unknown item")
+        ident=item.id
+        if ident=='yt:more':
+            entry=self.video_pages.get(id(page))
+            if not entry or entry[0] is not page or not entry[1]:raise ValueError('Stale video page')
+            from dataclasses import replace
+            from .public_pages import VideoPage
+            cursor=entry[1];consumed=set(entry[4]);total=entry[5];seen=set(entry[2]);fresh=[]
+            # True source pagination; duplicate-only pages are not a terminal result.
+            while cursor and cursor not in consumed:
+                self._check(cancel);consumed.add(cursor)
+                result=self.backend.video_next(cursor,cancel)
+                raw=result.rows if isinstance(result,VideoPage) else result
+                for row in raw:
+                    vid=row.get('video_id') if isinstance(row,dict) else None
+                    if isinstance(vid,str) and home_feed.VIDEO_ID.fullmatch(vid) and vid not in seen:seen.add(vid);fresh.append(row)
+                cursor=result.cursor if isinstance(result,VideoPage) else ''
+                if isinstance(result,VideoPage) and result.total is not None:total=result.total
+                if fresh:break
+            if cursor in consumed:cursor=''
+            new=self._list(entry[3],VideoPage(tuple(fresh),cursor,total=total),cancel,page.active_menu,seen=entry[2])
+            combined=replace(new,rows=tuple(x for x in page.rows if x.id!='yt:more')+new.rows,replace_current=True)
+            self.video_pages[id(combined)]=(combined,cursor,tuple(seen),entry[3],frozenset(consumed),total);return combined
+        if ident in ('yt-favourites','yt-history'):
+            k='favourites' if ident=='yt-favourites' else 'history';return self._list('Obľúbené' if k=='favourites' else 'História',self.library.read()[k],cancel,ident)
+        if ident=='yt-subscriptions':
+            if not getattr(self.backend,'signed_in',lambda:False)():return Action('youtube_subscription_login','Prihlásenie YouTube')
+            try:data=self.backend.subscriptions(cancel)
+            except (subscriptions_auth.ReauthorizationRequired,subscriptions_api.SubscriptionsApiAuthExpired):return Action('youtube_subscription_login','Obnovenie prihlásenia YouTube')
+            self._check(cancel);rows=[Item('yt-recent','Najnovšie videá',badge='YT')]
+            for ch in data.get('channels',[]):
+                cid=ch.get('channel_id');name=plain(ch.get('title') or ch.get('channel'))
+                if isinstance(cid,str) and re.fullmatch(r'UC[A-Za-z0-9_-]{22}',cid):rows.append(Item('channel:'+cid,name or 'Kanál',name,'YT'))
+            rows.append(Item('yt-account','Správa účtu'));return Page('yt:subscriptions','Odbery','YouTube',self.menu(),tuple(rows),ident,str(len(rows)-2)+' kanálov')
+        if ident=='yt-recent':return self._list('Najnovšie z odberov',self.backend.recent(cancel),cancel,'yt-subscriptions')
+        if ident=='yt-account':return Action('youtube_account','Účet YouTube')
+        if ident=='yt-channels':
+            if self.signed_in():return self._home()
+            return Page('yt:channels','Moje kanály','YouTube · lokálne',self.menu(),tuple(Item('channel:'+r['channel_id'],r['channel'],r['channel'],'YT') for r in self.library.read()['channels']),ident,'Lokálne obľúbené kanály')
+        if ident=='yt-playlists':
+            rows=(Item('yt:playlist-input','Otvoriť verejný playlist','Zadajte URL alebo ID','YT'),)+tuple(Item('playlist:'+r['playlist_id'],r['title'],'Uložený verejný playlist','YT') for r in self.library.read()['playlists'])
+            return Page('yt:playlists','Playlisty','YouTube · verejný obsah',self.menu(),rows,'yt-videos','Moje playlisty')
+        if ident=='yt:playlist-input':return Action('search','URL alebo ID verejného playlistu','youtube_playlist')
+        if ident.startswith('playlist:'):return self.search_playlist(page,ident.split(':',1)[1],cancel)
+        if ident in ('yt:playlist-play','yt:playlist-toggle','yt:playlist-next'):
+            entry=self.playlist_pages.get(id(page))
+            if not entry or entry[0] is not page:raise ValueError('Stale playlist page')
+            _,result,title,seen,rows=entry
+            if ident=='yt:playlist-play':
+                if not rows:raise ValueError('No playable videos')
+                return self._video_action(rows[0],cancel,rows[1:])
+            if ident=='yt:playlist-next':
+                if result.cursor is None:raise ValueError('No further playlist page')
+                next_page=self.backend.playlist_next(result.cursor,cancel)
+                if next_page.id!=result.id:raise ValueError('Wrong playlist continuation')
+                return self._playlist_list(next_page,cancel,title,seen)
+            self.library.toggle('playlists',{'playlist_id':result.id,'title':title})
+            # Update only this existing page's favourite label, no additional network request.
+            from dataclasses import replace
+            favourite=any(r['playlist_id']==result.id for r in self.library.read()['playlists'])
+            updated=replace(page,rows=tuple(replace(x,title='Odstrániť z mojich playlistov' if favourite else 'Pridať do mojich playlistov') if x.id==ident else x for x in page.rows),replace_current=True)
+            self.playlist_pages[id(updated)]=(updated,result,title,seen,rows)
+            while len(self.playlist_pages)>64:self.playlist_pages.pop(next(iter(self.playlist_pages)))
+            return updated
+        if ident=="yt-settings":
+            return self.settings(cancel)
+        if ident.startswith('quality:'):
+            self.backend.save_quality(ident[8:]);return self.settings(cancel)
+        if ident.startswith(('player:','audio_language:')):
+            k,v=ident.split(':',1);self.backend.save_option(k,v);return self.settings(cancel)
+        if ident in ('yt-quality','yt-player','yt-audio'):
+            return self.settings_choices(ident,cancel)
+        if ident=="yt-search":return Action("search","Hľadať na YouTube")
+        if ident=="yt-videos":return self._home()
+        if ident=="yt-categories":return self._home(True)
+        if ident.startswith("cat:"):
+            cat=ident[4:];return self._list(item.title,self.backend.browse(cat,cancel),cancel,"yt-videos")
+        if ident.startswith("video:"):
+            parts=ident.split(":");vid=parts[1]
+            if not home_feed.VIDEO_ID.fullmatch(vid):raise ValueError("Invalid video")
+            row={'video_id':vid,'title':item.title,'channel':item.subtitle,'channel_id':parts[2] if len(parts)==3 else '', 'is_live':item.badge=='LIVE'}
+            return self._detail(row,page.active_menu)
+        if ident in ('yt:toggle-favourite','yt:toggle-channel'):
+            detail=self.details.get(id(page))
+            if not detail or detail[0] is not page:raise ValueError('Stale YouTube selection')
+            row=detail[1];self.library.toggle('favourites' if ident=='yt:toggle-favourite' else 'channels',row)
+            if ident=='yt:toggle-favourite' and page.active_menu=='yt-favourites' and not any(x['video_id']==row['video_id'] for x in self.library.read()['favourites']):return self._list('Obľúbené',self.library.read()['favourites'],cancel,'yt-favourites',replace_current=True)
+            return self._detail(row,page.active_menu)
+        if ident.startswith("channel:"):
+            return self._list(item.subtitle or item.title,self.backend.channel(ident[8:],cancel),cancel,page.active_menu)
+        if ident.startswith("play:"):
+            detail=self.details.get(id(page))
+            if not detail or detail[0] is not page or detail[1]['video_id']!=ident[5:]:raise ValueError('Stale video selection')
+            return self._video_action(dict(detail[1]),cancel)
+        raise ValueError("Unsupported capability")
+    def row_logos(self,page,rows,cancel,emit):
+        from .thumbnail import load
+        for item in rows:
+            if cancel.is_set():return
+            if item.id.startswith('video:'):
+                path=load(item.id.split(':')[1],cancel,wide=True)
+                if path and not cancel.is_set():emit(item.id,path)
+    def preview_row(self,page,item,cancel):
+        self._check(cancel)
+        if not item.id.startswith('video:') or (page.id!='yt:list' and not page.id.startswith('yt:playlist:')):return None
+        vid=item.id.split(':')[1]
+        if not home_feed.VIDEO_ID.fullmatch(vid):return None
+        from .thumbnail import load
+        from dataclasses import replace
+        cover=load(vid,cancel);self._check(cancel)
+        return replace(item,artwork=cover)
+    def _detail(self,row,active):
+        state=self.library.read();vid=row['video_id'];ch=row['channel_id'];rows=[]
+        if self.backend.playable():rows.append(Item('play:'+vid,'Prehrať',row['title'],'YT'))
+        if ch and re.fullmatch(r'UC[A-Za-z0-9_-]{22}',ch):rows.append(Item('channel:'+ch,'Videá kanála',row['channel'],'YT'))
+        fav=any(x['video_id']==vid for x in state['favourites']);rows.append(Item('yt:toggle-favourite','Odstrániť z obľúbených' if fav else 'Pridať k obľúbeným',badge='★'))
+        if ch and re.fullmatch(r'UC[A-Za-z0-9_-]{22}',ch):
+            saved=any(x['channel_id']==ch for x in state['channels']);rows.append(Item('yt:toggle-channel','Odstrániť z mojich kanálov' if saved else 'Pridať do mojich kanálov',badge='★'))
+        page=Page('yt:video:'+vid,row['title'],plain('YouTube · '+row['channel']),self.menu(),tuple(rows),active,'Vyberte akciu')
+        self.details[id(page)]=(page,dict(row))
+        while len(self.details)>128:self.details.pop(next(iter(self.details)))
+        return page
+    def settings(self,cancel):
+        self._check(cancel);prefs=getattr(self.backend,'settings',lambda:{'quality':self.backend.quality(),'player':'auto','audio_language':'original'})()
+        connected=getattr(self.backend,'signed_in',lambda:False)()
+        return Page('yt:settings','Nastavenia','YouTube',self.menu(),(
+            Item('yt-account','YouTube účet','Prihlásený' if connected else 'Neprihlásený'),
+            Item('yt-player','Prehrávač',{'auto':'Automaticky','gst':'gstplayer','exte':'exteplayer3'}[prefs['player']]),
+            Item('yt-quality','Maximálna kvalita videa',prefs['quality']+'p'),
+            Item('yt-audio','Preferovaný jazyk zvuku',dict(portal_settings.AUDIO_LANGUAGES)[prefs['audio_language']])
+        ),'yt-settings','Nastavenia uložené lokálne')
+    def settings_choices(self,key,cancel):
+        self._check(cancel);prefs=self.backend.settings()
+        if key=='yt-quality':field='quality';title='Maximálna kvalita';choices=tuple((q,q+'p') for q in portal_settings.QUALITIES)
+        elif key=='yt-player':
+            from .vendor.player_capabilities import service_player_available
+            field='player';title='Prehrávač';choices=(('auto','Automaticky'),)+tuple((k,v) for k,v in (('gst','gstplayer'),('exte','exteplayer3')) if service_player_available(k))
+        else:field='audio_language';title='Jazyk zvuku';choices=portal_settings.AUDIO_LANGUAGES
+        return Page('yt:settings:'+field,title,'YouTube',self.menu(),tuple(Item(field+':'+k,v,badge='✓' if prefs[field]==k else '') for k,v in choices),'yt-settings')
+    def close(self):self.closed=True;self.sync_stop.set();self.details.clear();self.playlist_pages.clear();self.video_pages.clear()
+
+def source():return Source("youtube-public","youtube","YouTube","Verejný obsah")
+def register(registry):registry.register("youtube",YouTubeController)

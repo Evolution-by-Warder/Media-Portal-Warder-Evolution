@@ -1,0 +1,13 @@
+"""Portal-local substitute for the old standalone migration path helper."""
+from pathlib import Path
+import os,stat
+from ...portal_paths import ROOT as PORTAL_ROOT
+ROOT=PORTAL_ROOT/'youtube'
+def config_file(product,name,old=None,*,limit=1024*1024,runtime=False,**unused):
+    if product!='youtube' or name not in ('account-client.json','account-token.json','legacy-compatible-library.json','playlist-resume.json'):raise OSError('Invalid Portal configuration')
+    ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
+    s=ROOT.lstat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o077:raise OSError('Unsafe configuration directory')
+    target=ROOT/name
+    if target.is_symlink():raise OSError('Unsafe configuration file')
+    return target

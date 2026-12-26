@@ -1,0 +1,85 @@
+"""Only receiver-local player entries may opt into the loopback adapter."""
+import json,re
+from pathlib import Path
+from urllib.parse import urlsplit
+from .preview_hls import checked_url
+from .player_routes import page_target, proxy_details
+
+def local_player_rows(home, include_demo=False):
+    result=[]; ids=set()
+    bundled=Path(__file__).with_name("player-cameras-test.json")
+    files=[home/"player-cameras.json"]
+    if include_demo:
+        files.append(bundled)
+    for path in files:
+        try:
+            with path.open("rb") as f:
+                raw=f.read(1024*1024+1)
+            doc=json.loads(raw) if len(raw)<=1024*1024 else None
+        except (OSError,ValueError):
+            continue
+        if not isinstance(doc,list) or len(doc)>2000:
+            continue
+        for e in doc:
+            if not isinstance(e,dict):
+                continue
+            key,name,country=e.get("id"),e.get("name"),e.get("country")
+            if (not isinstance(key,str) or not re.fullmatch(r"cam:[a-z0-9][a-z0-9_.:-]{0,112}",key)
+                    or key in ids or not isinstance(name,str) or not name.strip()
+                    or len(name)>120 or not name.isprintable()
+                    or not isinstance(country,str) or not country.strip()
+                    or len(country)>40 or not country.isprintable()):
+                continue
+            route=e.get("route")
+            url=e.get("page")
+            try:
+                if route=="hls" and path==bundled:
+                    checked_url(url)
+                    if not urlsplit(url).path.lower().endswith(".m3u8"):
+                        continue
+                elif route=="proxy": proxy_details(url)
+                elif route=="browser" and page_target(url)[0]=="browser": pass
+                else: continue
+            except ValueError:
+                continue
+            category=e.get("category") or "Mestá"
+            if not isinstance(category,str) or len(category)>40 or not category.isprintable():
+                category="Mestá"
+            if route=="hls":
+                provider=e.get("provider","HLS")
+                if not isinstance(provider,str) or not provider.strip() or len(provider)>60 or not provider.isprintable():
+                    provider="HLS"
+                meta={"camera":True,"country":country.strip(),"category":category,
+                      "badge":"CAM","provider":provider.strip(),"media_sources":(("hls",url),)}
+                # Trusted bundled IPCamLive rows keep the original stable player
+                # alias; the assigned HLS stream host may change.
+                fallback=e.get("proxy_fallback")
+                if fallback is not None and (urlsplit(url).hostname or "").endswith(".ipcamlive.com"):
+                    try:
+                        _,source,_=proxy_details(fallback)
+                        p=urlsplit(source)
+                        if ((p.hostname=="ipcamlive.com" or (p.hostname or "").endswith(".ipcamlive.com"))
+                                and p.path=="/player/player.php"):
+                            meta["camera_proxy_fallback"]=fallback
+                    except ValueError:
+                        pass
+                result.append((key,name.strip(),None,meta))
+                ids.add(key)
+                continue
+            alternate=[]
+            if route=="proxy" and isinstance(e.get("alternate_routes"),list):
+                for option in e["alternate_routes"][:6]:
+                    if not isinstance(option,dict) or option.get("service") not in (4097,5001,5002):
+                        continue
+                    candidate=option.get("page")
+                    try: proxy_details(candidate)
+                    except ValueError: continue
+                    if candidate!=url and (candidate,option["service"]) not in alternate:
+                        alternate.append((candidate,option["service"]))
+            result.append((key,name.strip(),None,{"camera":True,"country":country.strip(),"category":category,
+                "badge":"CAM","provider":"StreamlinkProxy" if route=="proxy" else "Web",
+                "player_route":route,"player_page":url,
+                "bouquet_service":e.get("service") if e.get("service") in (4097,5001,5002) else 4097,
+                "bouquet_alternates":tuple(alternate)}))
+            ids.add(key)
+    return result

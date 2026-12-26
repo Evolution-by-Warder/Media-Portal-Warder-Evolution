@@ -1,0 +1,324 @@
+"""One-way, receiver-local migration from the three standalone Warder plugins.
+
+Only exact, root-owned configuration namespaces are retired. The old program
+packages are replaced by OPKG metadata, never by directly editing its database.
+No network, no media copying/deletion, no logging account values.
+"""
+import json, os, re, stat, tempfile
+from pathlib import Path
+from hashlib import sha256
+from threading import RLock
+
+ROOTS={'radio':'warder-radio','youtube':'warder-youtube','worldtv':'warder-livetv'}
+MAX_JSON=16*1024*1024
+LOCK=RLock()
+ID=re.compile(r'[A-Za-z0-9._:-]{1,120}\Z')
+VIDEO=re.compile(r'[A-Za-z0-9_-]{11}\Z')
+CHANNEL=re.compile(r'UC[A-Za-z0-9_-]{22}\Z')
+STAGE='.legacy-standalone'
+REPORT='.standalone-transition.json'
+LOOSE_YOUTUBE={'warderyoutube-library.json':'library.json','warderyoutube-account-client.json':'account-client.json','warderyoutube-account-token.json':'account-token.json','warderyoutube-oauth-client.json':'legacy-oauth-client.json','warderyoutube_api.key':'api.key'}
+
+def _directory(p,create=False,private=False):
+    if create:
+        p.mkdir(mode=0o700,parents=False,exist_ok=True)
+    s=p.lstat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.geteuid() or s.st_mode&0o022 or p.resolve()!=p:
+        raise OSError('Unsafe Warder migration directory')
+    if private and stat.S_IMODE(s.st_mode)!=0o700:p.chmod(0o700)
+    return p
+
+def _sync(p):
+    fd=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+def _read(p):
+    try:fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:return None
+    with os.fdopen(fd,'rb') as f:
+        s=os.fstat(f.fileno())
+        if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.geteuid() or s.st_nlink!=1 or s.st_mode&0o022 or s.st_size>MAX_JSON:
+            raise OSError('Unsafe Warder migration file')
+        data=f.read(MAX_JSON+1)
+        if len(data)>MAX_JSON:raise OSError('Warder configuration exceeds supported size')
+        end=os.fstat(f.fileno())
+        if (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)!=(end.st_dev,end.st_ino,end.st_size,end.st_mtime_ns,end.st_ctime_ns):
+            raise OSError('Warder configuration changed during read')
+        return data
+
+def _json(p,default=None):
+    raw=_read(p)
+    return default if raw is None else json.loads(raw)
+
+def _save(p,doc):
+    raw=json.dumps(doc,ensure_ascii=False,separators=(',',':')).encode()
+    if len(raw)>MAX_JSON:raise ValueError('Merged configuration too large')
+    _read(p) # refuse a symlink/nonregular existing target
+    fd,n=tempfile.mkstemp(prefix='.warder-migrate-',dir=p.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+        os.replace(n,p);_sync(p.parent)
+        if _read(p)!=raw:raise OSError('Migration readback differs')
+    finally:
+        if os.path.lexists(n):os.unlink(n)
+
+def _archive(parent,root,module):
+    old=parent/ROOTS[module];target=_directory(root/module,create=True,private=True);stage=target/STAGE
+    if os.path.lexists(old):
+        _directory(old)
+        if os.path.lexists(stage):raise OSError('Both old and staged standalone directories exist')
+        # Same-filesystem rename: preserves unknown files/inodes and all personal
+        # information. The former top-level directory no longer exists.
+        os.rename(old,stage);_directory(stage,private=True);_sync(parent);_sync(target)
+    if os.path.lexists(stage):_directory(stage,private=True)
+    if module=='youtube':
+        for name,dest in LOOSE_YOUTUBE.items():
+            source=parent/name
+            if not os.path.lexists(source):continue
+            raw=_read(source)
+            if raw is None:continue
+            _directory(stage,create=True,private=True)
+            out=stage/dest
+            oldraw=_read(out)
+            if oldraw is not None:
+                if oldraw==raw:_remove_identical(source,raw)
+                else:
+                    # Distinct old source identity retained inside new config.
+                    alternate=stage/('legacy-'+name)
+                    if os.path.lexists(alternate):raise OSError('Ambiguous loose YouTube configuration')
+                    os.rename(source,alternate);alternate.chmod(0o600)
+            else:os.rename(source,out);out.chmod(0o600)
+            _sync(parent);_sync(stage)
+    return target,stage
+
+def _remove_identical(source,raw):
+    if _read(source)!=raw:raise OSError('Legacy file changed before retirement')
+    source.unlink();_sync(source.parent)
+
+def _merge_rows(current,legacy,identity,limit,overflow=None):
+    if not isinstance(current,list) or not isinstance(legacy,list):raise ValueError('Invalid saved list')
+    result=[];seen=set()
+    for row in current+legacy:
+        if not isinstance(row,dict):raise ValueError('Invalid saved row')
+        key=identity(row)
+        if not key:raise ValueError('Invalid saved identity')
+        if key in seen:continue
+        result.append(row);seen.add(key)
+    # Never silently truncate; keep original source when capacity conflicts.
+    if len(result)>limit:
+        if overflow is None:raise ValueError('Saved library exceeds target capacity')
+        overflow.extend(result[limit:]);result=result[:limit]
+    return result
+
+def _station_id(row):
+    x=row.get('id');return x if isinstance(x,str) and x else None
+
+def radio(target,stage,notes):
+    p=stage/'state.json';raw=_read(p)
+    if raw is None:return
+    old=json.loads(raw);cur=_json(target/'state.json',{})
+    if not isinstance(old,dict) or not isinstance(cur,dict):raise ValueError('Invalid Radio state')
+    merged=dict(old,**cur)
+    overflow=[]
+    for k,lim in [('favourites',1000),('custom',1000),('history',100)]:
+        merged[k]=_merge_rows(cur.get(k,[]),old.get(k,[]),_station_id,lim,overflow if k=='history' else None)
+    if overflow:_save(target/'legacy-history-overflow.json',overflow)
+    if 'radio_subscriptions' in old or 'radio_subscriptions' in cur:
+        subs=cur.get('radio_subscriptions',[])+old.get('radio_subscriptions',[])
+        if not all(isinstance(s,str) for s in subs):raise ValueError('Invalid Radio subscriptions')
+        merged['radio_subscriptions']=list(dict.fromkeys(subs))
+        if len(merged['radio_subscriptions'])>80:raise ValueError('Too many subscriptions')
+    # Preserve old settings not understood by the new runtime instead of
+    # replacing them. Current Portal preferences win if the key already exists.
+    _save(target/'state.json',merged);_remove_identical(p,raw)
+    notes['radio']='state merged'
+
+def _copy_identity(p,target,notes):
+    raw=_read(p)
+    if raw is None:return
+    current=_read(target)
+    if current is None:
+        # Atomic move of exact original bytes; do not normalize OAuth tokens.
+        os.rename(p,target);target.chmod(0o600);_sync(target.parent);_sync(p.parent)
+    elif current==raw:_remove_identical(p,raw)
+    else:notes['youtube_account']='different existing Portal account retained; old account retained privately'
+
+def _video_id(row):
+    x=row.get('video_id');return x if isinstance(x,str) and VIDEO.fullmatch(x) else None
+
+def _channel_id(row):
+    x=row.get('channel_id');return x if isinstance(x,str) and CHANNEL.fullmatch(x) else None
+
+def youtube(parent,target,stage,notes):
+    library=stage/'library.json';channels=stage/'favourite-channels.json'
+    lraw=_read(library);craw=_read(channels)
+    if lraw is not None or craw is not None:
+        old=json.loads(lraw) if lraw else {};old_channels=json.loads(craw) if craw else {}
+        cur=_json(target/'library.json',{})
+        if not isinstance(old,dict) or not isinstance(cur,dict) or not isinstance(old_channels,dict):raise ValueError('Invalid YouTube library')
+        merged=dict(cur)
+        overflow=[]
+        for k,lim in [('favourites',6000),('history',100)]:
+            merged[k]=_merge_rows(cur.get(k,[]),old.get(k,[]),_video_id,lim,overflow if k=='history' else None)
+        if overflow:_save(target/'legacy-history-overflow.json',overflow)
+        ch=[]
+        for r in old_channels.get('channels',[]):
+            if not isinstance(r,dict):raise ValueError('Invalid YouTube channel')
+            ch.append({'channel_id':r.get('id'),'channel':r.get('title')})
+        merged['channels']=_merge_rows(cur.get('channels',[]),ch,_channel_id,6000)
+        merged.setdefault('playlists',[])
+        _save(target/'library.json',merged)
+        if lraw is not None:_remove_identical(library,lraw)
+        if craw is not None:_remove_identical(channels,craw)
+    # Same token schemas are used by the retained OAuth implementation.
+    # Do NOT revoke tokens or overwrite a token of another Portal account.
+    client=stage/'account-client.json';token=stage/'account-token.json'
+    old_client=_read(client);new_client=_read(target/'account-client.json')
+    old_token=_read(token);new_token=_read(target/'account-token.json')
+    if (new_client is not None and old_client not in (None,new_client)) or (new_token is not None and old_token not in (None,new_token)):
+        notes['youtube_account']='different existing Portal account retained; legacy account retained privately'
+    else:
+        _copy_identity(client,target/'account-client.json',notes)
+        _copy_identity(token,target/'account-token.json',notes)
+    _copy_identity(stage/'playlist-resume.json',target/'playlist-resume.json',notes)
+    _copy_identity(stage/'api.key',target/'api.key',notes)
+    _copy_identity(stage/'legacy-oauth-client.json',target/'legacy-oauth-client.json',notes)
+    # Migrate only known nonsecret keys from the shared Enigma2 settings file.
+    # Never rewrite that system-owned file or copy its API keys into logs.
+    opts=_json(target/'settings.json',{})
+    if not isinstance(opts,dict):raise ValueError('Invalid YouTube settings')
+    old_settings=_read(parent/'settings')
+    if old_settings:
+        keys={'max_quality':('quality',{'360','480','720','1080','1440','2160'}),'player_mode':('player',{'auto','gst','exte'}),'audio_language':('audio_language',{'original','sk','cs','en','de','pl','hu','ru','fr','it','es','sq','el','et','fa','lt','nl','pt','ro','tr','zh'})}
+        for line in old_settings.decode(errors='replace').splitlines():
+            if not line.startswith('config.plugins.warderyoutube.') or '=' not in line:continue
+            k,v=line.split('=',1);k=k.rsplit('.',1)[-1]
+            if k in keys:
+                field,values=keys[k]
+                if v in values:opts.setdefault(field,v)
+            elif k=='api_key' and re.fullmatch(r'[A-Za-z0-9_-]{20,160}',v):
+                keyfile=target/'api.key'
+                if _read(keyfile) is None:
+                    fd,n=tempfile.mkstemp(prefix='.legacy-key-',dir=target)
+                    try:
+                        with os.fdopen(fd,'wb') as f:f.write((v+'\n').encode());f.flush();os.fsync(f.fileno())
+                        os.link(n,keyfile);_sync(target)
+                    finally:os.unlink(n)
+        if opts:_save(target/'settings.json',opts)
+    notes['youtube']='library and compatible settings imported'
+
+def worldtv(target,stage,notes):
+    # Private local source files and exact picon cache retain their native
+    # format; move into the new active module without any runtime migration.
+    for name in ('local-sources.json','player-cameras.json','source-preferences.json'):
+        source=stage/name
+        if not os.path.lexists(source):continue
+        raw=_read(source);dest=target/name;current=_read(dest)
+        if current is None:os.rename(source,dest);dest.chmod(0o600);_sync(target);_sync(stage)
+        elif current==raw:_remove_identical(source,raw)
+    old=stage/'picons';new=target/'picons'
+    if os.path.lexists(old) and not os.path.lexists(new):
+        _directory(old);os.rename(old,new);_sync(target);_sync(stage)
+    fp=stage/'favourites.json';raw=_read(fp)
+    if raw is None:return
+    ids=json.loads(raw)
+    if not isinstance(ids,list) or any(not isinstance(i,str) or not ID.fullmatch(i) for i in ids):raise ValueError('Invalid Live TV favourites')
+    cur=_json(target/'library.json',{})
+    rows=_json(stage/'favourite-rows.json',{}).get('rows',[])
+    if not isinstance(cur,dict) or not isinstance(rows,list):raise ValueError('Invalid Live TV library')
+    resolved=[];pending=set(ids)
+    for item in rows:
+        if not isinstance(item,list) or len(item)!=4 or item[0] not in pending or not isinstance(item[3],dict):continue
+        ident,name,_,meta=item
+        country=meta.get('country')
+        if not isinstance(name,str) or not name.strip() or not isinstance(country,str) or not country.strip():continue
+        row=dict(id=ident,name=name[:160],country=country[:120],section='camera' if meta.get('camera') is True else 'tv',category=str(meta.get('category',''))[:160])
+        resolved.append(row);pending.discard(ident)
+    def key(r):
+        if not all(isinstance(r.get(k),str) and r[k] for k in ('section','country','id')):return None
+        return (r['section'],r['country'],r['id'])
+    overflow=[]
+    cur['favourites']=_merge_rows(cur.get('favourites',[]),resolved,key,500,overflow)
+    pending.update(r['id'] for r in overflow)
+    cur.setdefault('history',[]);cur.setdefault('preferences',{});cur.setdefault('players',{})
+    _save(target/'library.json',cur)
+    pending_path=target/'legacy-favourites-pending.json'
+    saved=_json(pending_path,[])
+    if not isinstance(saved,list):raise ValueError('Invalid pending favourites')
+    if pending or saved:_save(pending_path,sorted(set(saved)|pending))
+    _remove_identical(fp,raw)
+    notes['worldtv']='cached identities imported; unresolved IDs retained for exact catalogue lookup'
+
+def resolve_pending(target,section,rows):
+    target=Path(target);p=target/'legacy-favourites-pending.json'
+    with LOCK:
+        ids=_json(p,[])
+        if not ids:return 0
+        if not isinstance(ids,list) or any(not isinstance(i,str) or not ID.fullmatch(i) for i in ids):raise ValueError('Invalid pending favourites')
+        cur=_json(target/'library.json',{})
+        if not isinstance(cur,dict):raise ValueError('Invalid World TV library')
+        pending=set(ids);present={r.get('id') for r in cur.get('favourites',[]) if isinstance(r,dict)}
+        pending-=present
+        ordered=list(cur.get('favourites',[]));added=0
+        for row in rows:
+            ident,name,_,meta=row
+            if ident not in pending or len(ordered)>=500:continue
+            country=meta.get('country')
+            if not isinstance(country,str) or not country.strip() or not isinstance(name,str) or not name.strip():continue
+            if bool(meta.get('camera'))!=(section=='camera'):continue
+            ordered.append(dict(id=ident,name=name[:160],country=country[:120],section=section,category=str(meta.get('category',''))[:160]))
+            pending.discard(ident);added+=1
+        if added:
+            cur['favourites']=ordered;cur.setdefault('history',[]);_save(target/'library.json',cur)
+        if pending!=set(ids):_save(p,sorted(pending))
+        return added
+
+def _portal_root(parent):
+    _directory(parent)
+    old=parent/'WarderMediaPortal';new=parent/'warder-mediaportal'
+    if os.path.lexists(old):
+        _directory(old)
+        if os.path.lexists(new):raise OSError('Two Media Portal configuration roots exist')
+        os.rename(old,new);_sync(parent)
+    return _directory(new,create=True,private=True)
+
+def _have_old(parent):
+    return any(os.path.lexists(parent/x) for x in (*ROOTS.values(),*LOOSE_YOUTUBE,'WarderMediaPortal'))
+
+def stage(parent=Path('/etc/enigma2')):
+    """First install phase: move intact private directories, no rewriting data."""
+    parent=Path(parent);root=_portal_root(parent)
+    with LOCK:
+        for module in ROOTS:_archive(parent,root,module)
+        _save(root/'.standalone-migration-pending',{'pending':True})
+    return root
+
+def migrate(parent=Path('/etc/enigma2')):
+    parent=Path(parent)
+    root=_portal_root(parent);marker=root/'.standalone-migration-pending'
+    if not os.path.lexists(marker) and not _have_old(parent):
+        previous=_json(root/REPORT,{})
+        return previous
+    notes={}
+    with LOCK:
+        stage(parent)
+        for module in ROOTS:
+            target=root/module;staged=target/STAGE
+            if not staged.exists():continue
+            try:
+                if module=='radio':radio(target,staged,notes)
+                elif module=='youtube':youtube(parent,target,staged,notes)
+                else:worldtv(target,staged,notes)
+            except (ValueError,OSError,TypeError,AttributeError):
+                notes[module]='unconverted data retained privately'
+            if staged.is_dir() and not any(staged.iterdir()):staged.rmdir();_sync(target)
+        if notes:_save(root/REPORT,notes)
+        marker.unlink();_sync(root)
+    return notes
+
+if __name__=='__main__':
+    import sys
+    if sys.argv[1:]==['--stage']:stage()
+    elif sys.argv[1:] in ([],['--finish']):migrate()
+    else:raise SystemExit('Unknown standalone migration action')

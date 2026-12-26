@@ -1,0 +1,988 @@
+"""One receiver playback lifecycle. Private IPTV/YouTube URLs remain opaque.
+Public catalogue modules retain the existing direct playback behavior.
+Native device and exact provider playback still require physical verification.
+"""
+from .portal_locale import tr as _portal_tr,notice_text
+from Components.ActionMap import ActionMap
+from Components.ServiceEventTracker import ServiceEventTracker
+from Screens.Screen import Screen
+from enigma import eServiceReference,eTimer,iPlayableService,iServiceInformation,getDesktop
+from urllib.parse import urlsplit
+from time import monotonic,time,time_ns
+from datetime import datetime
+from threading import Event,Thread,Lock
+from queue import Queue,Empty
+import re
+from .private_relay import PrivateMediaRelay
+from .private_hls import PrivateHLSRelay
+from .infobar.classic_infobar import build_skin,Infobar,BarState
+from .infobar.visibility import arm as arm_bar,show as show_bar,hide as hide_bar,expire as expire_bar
+from .model import GuideSnapshot,GuideEntry,MediaSource,Action,WorldPlaybackRequest
+
+def same(a,b):
+    if a is None or b is None:return a is b
+    try:
+        # Exact media path avoids a reused service type/ID appearing equal.
+        if hasattr(a,'getPath') and hasattr(b,'getPath'):
+            ap,bp=a.getPath(),b.getPath()
+            if ap or bp:return bool(ap and bp and ap==bp)
+        return a==b
+    except Exception:return False
+
+def native_video_quality(service,constants):
+    """Only decoded dimensions and driver-reported frame rate, never requested quality."""
+    if service is None:return '', ''
+    try:info=service.info()
+    except Exception:return '', ''
+    def value(key):
+        try:
+            v=info.getInfo(getattr(constants,key))
+            return v if type(v) is int and v>0 else 0
+        except Exception:return 0
+    w,h=value('sVideoWidth'),value('sVideoHeight')
+    if not w or not h:return '', ''
+    if w>=7680 or h>=4320:quality='8K'
+    elif w>=3840 or h>=2160:quality='4K'
+    elif w>=2560 or h>=1440:quality='QHD'
+    elif w>=1920 or h>=1080:quality='FHD'
+    elif w>=1280 or h>=720:quality='HD'
+    else:quality='SD'
+    fps=value('sFrameRate')
+    if 1000<=fps<=240000:fps=fps/1000
+    if 1<=fps<=240:
+        quality+=' · '+('%g'%round(fps,2))+' fps'
+    return '%d × %d'%(w,h),quality
+
+def selection_guide(selection,stop):
+    # The same exact selected-ID EPG cache feeds the list and the infobar.
+    # Never use the last hovered channel's data for another playing source.
+    events=selection.guide(selection.selected_id,stop)
+    now=int(time());events=tuple(x for x in events if isinstance(x,GuideEntry))
+    current=next((x for x in events if x.start<=now<x.stop),None)
+    following=next((x for x in events if x.start>now),None)
+    return GuideSnapshot(current,following)
+
+class AlternateJob:
+    """One cancellable transfer of source ownership, with no GUI access from worker."""
+    def __init__(self,loader):
+        self.cancel=Event();self.lock=Lock();self.ready=False;self.result=None
+        def run():
+            value=None
+            try:value=loader(self.cancel)
+            except Exception:pass
+            with self.lock:
+                cancelled=self.cancel.is_set()
+                if not cancelled:self.result=value;self.ready=True
+            if cancelled:self.dispose(value)
+        Thread(target=run,daemon=True,name='warder-alternate').start()
+    @staticmethod
+    def dispose(value):
+        if isinstance(value,Action) and value.kind=='play':value=value.payload
+        if isinstance(value,MediaSource) and value.owner is not None:
+            try:value.owner.close()
+            except Exception:pass
+    def poll(self):
+        with self.lock:
+            if not self.ready:return False,None
+            value=self.result;self.result=None;self.ready=False
+            return True,value
+    def close(self):
+        with self.lock:
+            self.cancel.set();value=self.result;self.result=None;self.ready=False
+        if value is not None:Thread(target=self.dispose,args=(value,),daemon=True).start()
+
+class PortalPlayer(Screen):
+    def __init__(self,session,action,module,binder_factory=Infobar,metadata_factory=None,frame_factory=None,radio_cover=False,radio_station_art="",radio_song=()):
+        if isinstance(action.payload,WorldPlaybackRequest) and module!='livetv':raise ValueError('Invalid deferred playback module')
+        kind='camera' if module=='livetv' and action.payload.camera else 'vod' if module=='iptv' and action.payload.media_type=='vod' else module
+        skin_factory=build_skin
+        if module in ('livetv','radio','youtube','localmedia'):
+            from .infobar.infobar import build_skin as matched_skin,Infobar as MatchedInfobar
+            skin_factory=matched_skin
+            if binder_factory is Infobar:binder_factory=MatchedInfobar
+        d=getDesktop(0).size();self.skin=skin_factory(d.width(),d.height(),camera=module=='livetv',module=kind,radio_cover=bool(radio_cover and module=='youtube'))
+        Screen.__init__(self,session)
+        self.action=action;self.module=module;self.title=action.title;self.selection=action.selection;self.list_open=False;self.audio=action.payload.media_type=='audio'
+        self.kind=kind;self.video_channel=action.payload.video_channel;self.video_live=action.payload.video_live;self.radio_cover=bool(radio_cover and module=="youtube");self.radio_station_art=radio_station_art if self.radio_cover else ""
+        self.audio_switch=None
+        if module=="youtube":
+            from .youtube.audio_switch import AudioSwitch
+            self.audio_switch=AudioSwitch(self,same,eServiceReference)
+        self.frame_factory=frame_factory;self.frame_surface=None;self.provider_still=False;self.subtitle_window=None;self.subtitle_ref=None
+        self.artwork_loader=action.payload.artwork_loader;self.artwork_stop=Event();self.artwork_result=Queue(maxsize=1);self.artwork_path='';self.mark=action.payload.mark
+        if module=='livetv':
+            from Components.Pixmap import Pixmap
+            self['camera_frame']=Pixmap();self['camera_frame'].hide()
+        self.session_owner=action.payload.owner;self.sequence=list(action.payload.sequence);self.radio_meta=None
+        self.on_confirmed=action.payload.on_confirmed;self.on_progress=action.payload.on_progress;self.resume_position=action.payload.resume_position;self.resume_duration=action.payload.resume_duration;self.resume_pending=bool(self.resume_position);self.resume_deadline=0;self.progress_after=0;self.resume_completed=False;self.retry_loader=action.payload.retry_loader if module in ('livetv','youtube') else None;self.retry_job=None;self.retry_deadline=0;self.previous_loader=action.payload.previous_loader if module=='livetv' else None;self.switch_job=None;self.switch_deadline=0;self.switch_notice='';self.next_loader=action.payload.next_loader if module=='youtube' else None;self.switch_mode='previous'
+        self.local_recording=action.payload.local_recording;self.radio_url=action.payload.url if self.audio and module=='radio' and not self.local_recording else None;self.radio_view=None
+        if self.local_recording:
+            from .player_metadata import RadioView
+            m=action.payload.recording_metadata;self.radio_view=RadioView(m.artist,m.title,m.quality,m.cover)
+        self.guide_loader=action.payload.epg_loader;self.guide_result=Queue(maxsize=1);self.guide=action.payload.guide_snapshot or GuideSnapshot();self.bar_deadline=0.;self.guide_stop=Event();self.guide_busy=False;self.guide_next_poll=0
+        from Components.Label import Label
+        self.karaoke=None
+        if self.radio_cover:
+            from .radio_karaoke import NAMES,Overlay
+            for name in NAMES:
+                self[name]=Label('');self[name].hide()
+            if isinstance(radio_song,(tuple,list)) and len(radio_song)==2 and all(isinstance(v,str) and v for v in radio_song) and not self.video_live:
+                self.karaoke=Overlay(self,*radio_song,d.width(),d.height())
+        self['startup_cover']=Label('');(self['startup_cover'].show if module=='iptv' or isinstance(action.payload,WorldPlaybackRequest) else self['startup_cover'].hide)()
+        if module in ('livetv','radio','youtube','localmedia'):
+            from .common_player import NativeBitrateSampler,DecoderVideoSampler
+            self.bitrate_meter=NativeBitrateSampler()
+            self.decoder_bitrate=DecoderVideoSampler() if module in ('livetv','youtube','localmedia') else None
+            self.source_address='';self.media_format=''
+        self.bar=binder_factory(self);self.metadata_factory=metadata_factory;self.recorder=None;self.exit_pending=False;self.exit_prompt=False;self.record_state="idle";self._bar_signature=None;self._status='Pripájam…';self.resolution='';self.paused=False
+        self["actions"]=ActionMap(["OkCancelActions","InfobarAudioSelectionActions","InfobarSeekActions","InfobarEPGActions","InfobarInstantRecord","InfobarTeletextActions","InfobarSubtitleSelectionActions","NumberActions"],
+            {"cancel":self.request_exit,"ok":self.toggle,"instantRecord":self.toggle_recording,"audioSelection":self.choose_audio if module in ('livetv','localmedia') else lambda:self.bar.dispatch("audio"),
+             "playpauseService":self.toggle_pause,"pauseService":lambda:self.toggle_pause() if not self.paused else None,"unPauseService":lambda:self.toggle_pause() if self.paused else None,
+             "showEventInfo":self.show_epg,"startTeletext":self.show_lyrics,"subtitleSelection":self.choose_subtitles,"seekBack":lambda:self.seek_by(-30),"seekFwd":lambda:self.seek_by(30),"0":self.request_previous},-1)
+        if module in ('livetv','localmedia') or self.radio_cover and self.selection is not None:
+            self['browseActions']=ActionMap(['DirectionActions'],{'up':self.request_list,'down':self.request_list},-5)
+        self.previous=session.nav.getCurrentlyPlayingServiceReference();self.ref=None;self.relay=None
+        self.started=False;self.finished=False;self.failed=False;self.picture=False;self.owns_nav=False;self.deadline=0;self.tune_budget=0
+        self.timer=eTimer();self.timer.callback.append(self.check);self.onFirstExecBegin.append(self.start);self.onClose.append(self.stop)
+        self.initial_job=None;self.ct_slate=False;self.native_tuning=False;self.tune_started=0.;self.local_native_started=False
+        events={iPlayableService.evEOF:self.eof}
+        if module in ('livetv','localmedia') and getattr(iPlayableService,'evTuneFailed',None) is not None:events[iPlayableService.evTuneFailed]=self._native_tune_failed
+        if module=='localmedia':
+            if isinstance(getattr(iPlayableService,'evStart',None),int):events[iPlayableService.evStart]=self._local_native_start
+            if isinstance(getattr(iPlayableService,'evUser',None),int):
+                for offset in (10,11,12):events[iPlayableService.evUser+offset]=self._local_decode_error
+        self.track=ServiceEventTracker(screen=self,eventmap=events)
+    def createSummary(self):
+        if self.module=='youtube':
+            from .youtube.lcd_summary import YouTubePlaybackSummary,summary_dimensions
+            if summary_dimensions(self.session):return YouTubePlaybackSummary
+        fn=getattr(super(),'createSummary',None)
+        return fn() if callable(fn) else None
+    @staticmethod
+    def _safe(text):
+        return re.sub(r'https?://\S+','[odkaz]'," ".join(str(text or '').split()),flags=re.I)[:160]
+    @staticmethod
+    def _duration(value):
+        if not isinstance(value,(int,float)) or value<0:return ''
+        secs=int(value);h,m=divmod(secs,3600);m,s=divmod(m,60)
+        return f'{h}:{m:02}:{s:02}' if h else f'{m:02}:{s:02}'
+    def current_service(self):
+        try:return self.session.nav.getCurrentService() if same(self.session.nav.getCurrentlyPlayingServiceReference(),self.ref) else None
+        except Exception:return None
+    def _seek(self,service):
+        try:
+            seek=service.seek();a,pos=seek.getPlayPosition();b,total=seek.getLength()
+            if a==0 and b==0 and total>0 and pos>=0:return pos/90000,total/90000,min(1,max(0,pos/total))
+        except Exception:pass
+        return None,None,None
+    def render_bar(self,service=None):
+        if getattr(self,'module',None) in ('livetv','radio','youtube','localmedia'):
+            # Same SAT-style technical presentation; retain classic tuning,
+            # guide, artwork, recording, and frame-surface ownership.
+            from .common_player import PortalPlayer as MatchedPresenter
+            return MatchedPresenter.render_bar(self,service)
+        line1=notice_text(self._status);line2='';right1=right2='';prog=None;cover='';technical=''
+        callbacks={'ok':self.request_exit if self.failed else self.toggle}
+        if self.picture and not self.failed and self.selection is not None:callbacks['list']=self.request_list
+        if self.picture and not self.failed and self.previous_loader is not None:callbacks['previous']=self.request_previous
+        if self.picture and not self.failed and service is not None:
+            if self.audio and self.radio_view:
+                line1=self._safe(self.radio_view.artist) or notice_text(self._status);line2=self._safe(self.radio_view.title);technical=self._safe(self.radio_view.quality);cover=self.radio_view.cover
+                if self.recorder is not None and self.recorder.snapshot().active:
+                    technical=(_portal_tr('REC · Dokončujem') if self.recorder.snapshot().phase=='stopping' else 'REC')+' • '+technical
+                    callbacks['record_stop']=self.toggle_recording
+                elif self.radio_url and 'MP3' in technical.upper():callbacks['record']=self.toggle_recording
+                if not self.local_recording and self.radio_meta is not None and self.radio_view.artist and self.radio_view.title:
+                    callbacks['lyrics']=self.show_lyrics
+                if self.local_recording:
+                    a,b,prog=self._seek(service)
+                    if prog is not None:
+                        right1=self._duration(a);right2=self._duration(b)
+                    try:
+                        pause=service.pause()
+                        if pause and callable(getattr(pause,'pause',None)) and callable(getattr(pause,'unpause',None)):callbacks['resume' if self.paused else 'pause']=self.toggle_pause
+                    except Exception:pass
+            elif self.kind in ('iptv','livetv'):
+                e=self.guide.now;n=self.guide.next
+                if e:
+                    current=int(time());line1=datetime.fromtimestamp(e.start).strftime('%H:%M')+'  '+_portal_tr('Teraz')+' · '+self._safe(e.title)
+                    right1='+ %d min'%max(0,(e.stop-current)//60)
+                    prog=min(1,max(0,(current-e.start)/(e.stop-e.start)))
+                if n:line2=datetime.fromtimestamp(n.start).strftime('%H:%M')+'  '+_portal_tr('Nasleduje')+' · '+self._safe(n.title);right2='%d min'%((n.stop-n.start)//60)
+                if self.guide_loader is not None and (e or n):callbacks['epg']=self.show_epg
+            elif self.kind in ('youtube','vod','localmedia'):
+                if self.kind=='youtube':callbacks['video_info']=self.show_epg
+                a,b,prog=self._seek(service)
+                if prog is not None:
+                    right1=self._duration(a);right2=self._duration(b)
+                    try:
+                        pause=service.pause()
+                        if pause and callable(getattr(pause,'pause',None)) and callable(getattr(pause,'unpause',None)):
+                            callbacks['resume' if self.paused else 'pause']=self.toggle_pause
+                    except Exception:pass
+            if self.kind in ('vod','youtube') or self.local_recording:
+                try:
+                    seek=service.seek()
+                    if self._seek(service)[2] is not None and callable(getattr(seek,'seekTo',None)):
+                        callbacks['seek']=lambda:self.seek_by(30)
+                except Exception:pass
+            if not self.audio and self.kind!='camera':
+                try:
+                    sub=service.subtitle()
+                    if sub and sub.getSubtitleList() and callable(getattr(sub,'enableSubtitles',None)) and callable(getattr(sub,'disableSubtitles',None)):callbacks['subtitles']=self.choose_subtitles
+                except Exception:pass
+            if self.audio_switch and self.audio_switch.available():callbacks['audio']=self.choose_audio
+            try:
+                tracks=service.audioTracks()
+                if not self.audio and tracks and tracks.getNumberOfTracks()>1 and callable(getattr(tracks,'selectTrack',None)):
+                    from Screens.ChoiceBox import ChoiceBox
+                    callbacks['audio']=self.choose_audio
+            except Exception:pass
+        if self.switch_notice:technical=notice_text(self.switch_notice)
+        if self.recorder is not None and self.recorder.snapshot().active and 'REC' not in technical:
+            technical=_portal_tr('REC · Dokončujem') if self.recorder.snapshot().phase=='stopping' else 'REC'
+        thumbnail=self.artwork_path
+        if self.kind=='youtube' and self.radio_cover:
+            cover=self.artwork_path
+            thumbnail=self.radio_station_art
+        video_quality=''
+        if self.kind=='youtube' and self.picture and not self.failed and service is not None:
+            actual,video_quality=native_video_quality(service,iServiceInformation)
+            if actual:self.resolution=actual
+        state=BarState(self.kind,self.title,self.resolution,technical=technical,line1=line1,right1=right1,line2=line2,right2=right2,progress=prog,cover=cover,thumbnail=thumbnail,mark=self.mark,video_quality=video_quality)
+        sig=(state,tuple(callbacks))
+        if self._bar_signature!=sig:self._bar_signature=sig;self.bar.update(state,callbacks)
+        else:self.bar.update_clock()
+    def toggle_recording(self):
+        if self.recorder is not None and self.recorder.snapshot().active:
+            self.recorder.stop();return
+        if not (self.module=='radio' and self.picture and not self.failed and self.radio_view and 'MP3' in self.radio_view.quality.upper() and self.radio_url and self.current_service() is not None and not self.exit_pending):return
+        try:
+            from .radio_recording.supervisor import Supervisor,Request
+            from .player_metadata import private_cover_dir
+            if self.recorder is None:self.recorder=Supervisor()
+            self.recorder.start(Request(self.radio_url,self.title,str(private_cover_dir())))
+            self.record_state='starting';self.render_bar(self.current_service())
+        except Exception:
+            self._status='Nahrávanie sa nespustilo';self.render_bar(self.current_service())
+    def request_exit(self):
+        if self.exit_pending or self.exit_prompt:return
+        if self.recorder is None or not self.recorder.snapshot().active:
+            self.close();return
+        try:
+            from Screens.MessageBox import MessageBox
+            self.exit_prompt=True
+            def answer(yes):
+                self.exit_prompt=False
+                if yes and not self.finished:
+                    self.exit_pending=True;self.recorder.stop();self.timer.start(250,False)
+            self.session.openWithCallback(answer,MessageBox,_portal_tr('Ukončiť nahrávanie a vrátiť sa späť?'),MessageBox.TYPE_YESNO,default=False)
+        except Exception:self.exit_prompt=False
+    def _recording_tick(self):
+        if self.recorder is None:return
+        state=self.recorder.snapshot()
+        if state.phase!=self.record_state:
+            self.record_state=state.phase
+            if state.phase=='finalized':self._status='Nahrávanie dokončené' if state.result=='saved' else 'Nahrávanie bez uloženého zvuku'
+            elif state.phase=='failed':self._status='Nahrávanie zlyhalo'
+        if self.exit_pending and not state.active:
+            self.exit_pending=False
+            if state.phase=='finalized':self.close()
+            else:self.render_bar(self.current_service())
+    def choose_audio(self):
+        if self.audio_switch and self.audio_switch.available():
+            try:self.audio_switch.choose()
+            except Exception:
+                self.switch_notice='Výber zvukovej stopy nie je dostupný';self.render_bar(self.current_service())
+            return
+        service=self.current_service()
+        if service is None:return
+        try:
+            tracks=service.audioTracks();count=tracks.getNumberOfTracks()
+            if self.module=='livetv' and (not self.picture or self.failed or count<=1 or not callable(getattr(tracks,'selectTrack',None))):return
+            ref=self.ref
+            from Screens.ChoiceBox import ChoiceBox
+            rows=[]
+            for i in range(count):
+                info=tracks.getTrackInfo(i)
+                text=self._safe(info.getLanguage())+" "+self._safe(info.getDescription())
+                label=text.strip() or str(i+1)
+                if self.module=='livetv':
+                    try:
+                        if i==tracks.getCurrentTrack():label='✓ '+label
+                    except Exception:pass
+                rows.append((label,i))
+            def done(value):
+                if value and not self.finished and (self.module!='livetv' or same(ref,self.ref)) and self.current_service() is not None:
+                    try:
+                        current=self.current_service().audioTracks();index=value[1]
+                        if type(index) is int and 0<=index<current.getNumberOfTracks():current.selectTrack(index)
+                        if self.module=='livetv':self.render_bar(self.current_service())
+                    except Exception:pass
+            self.session.openWithCallback(done,ChoiceBox,title=_portal_tr("Zvuk"),list=rows)
+        except Exception:pass
+    def seek_by(self,seconds):
+        if self.finished or self.failed or not self.picture or not (self.kind in ('youtube','vod','localmedia') or self.local_recording):return
+        service=self.current_service()
+        if service is None:return
+        try:
+            seek=service.seek();position,total,_=self._seek(service)
+            if position is None or total is None or not callable(getattr(seek,'seekTo',None)):return
+            target=max(0,min(max(0,total-1),position+seconds));seek.seekTo(int(target*90000));self.render_bar(service)
+        except Exception:pass
+    def choose_subtitles(self):
+        if self.finished or self.failed or not self.picture or self.audio:return
+        service=self.current_service();ref=self.ref
+        if service is None:return
+        try:
+            sub=service.subtitle();tracks=tuple(x for x in sub.getSubtitleList() if isinstance(x,(tuple,list)) and 2<=len(x)<=12)[:50]
+            if not tracks:return
+            from Screens.ChoiceBox import ChoiceBox
+            rows=[(_portal_tr('Vypnúť titulky'),None)]
+            for i,track in enumerate(tracks):
+                lang=next((self._safe(v) for v in reversed(track) if isinstance(v,str) and v),'')
+                rows.append(('Titulky %d%s'%(i+1,(' · '+lang) if lang else ''),tuple(track)))
+            def done(value):
+                if not value or self.finished or self.failed or not same(self.ref,ref):return
+                current=self.current_service()
+                if current is None:return
+                try:
+                    interface=current.subtitle();selected=value[1]
+                    if selected is None:self._close_subtitles();return
+                    if selected not in [tuple(x) for x in interface.getSubtitleList()]:return
+                    self._close_subtitles()
+                    from Screens.SubtitleDisplay import SubtitleDisplay
+                    window=self.session.instantiateDialog(SubtitleDisplay);self.subtitle_window=window;self.subtitle_ref=ref
+                    if callable(getattr(window,'setAnimationMode',None)):window.setAnimationMode(0)
+                    interface.enableSubtitles(window.instance,selected);window.show()
+                except Exception:self._close_subtitles()
+            self.session.openWithCallback(done,ChoiceBox,title=_portal_tr('Titulky'),list=rows)
+        except Exception:pass
+    def _close_subtitles(self):
+        window=self.subtitle_window;ref=self.subtitle_ref;self.subtitle_window=None;self.subtitle_ref=None
+        if window is None:return
+        try:
+            service=self.current_service() if same(self.ref,ref) else None
+            if service is not None:service.subtitle().disableSubtitles(window.instance)
+        except Exception:pass
+        try:window.hide();self.session.deleteDialog(window)
+        except Exception:pass
+    def toggle_pause(self):
+        if not self.picture or (self.kind not in ('youtube','vod','localmedia') and not self.local_recording):return
+        service=self.current_service()
+        if service is None:return
+        try:
+            p=service.pause()
+            fn=p.unpause if self.paused else p.pause
+            if fn() in (None,0):self.paused=not self.paused;self.render_bar(service)
+        except Exception:pass
+    def show_lyrics(self):
+        if self.karaoke is not None:
+            self.karaoke.toggle();self._sync_karaoke();return
+        if self.module=='localmedia':
+            from .local_media_metadata import lyrics
+            from .radio_extras import open_details
+            path=self.ref.getPath() if self.ref else ''
+            lines=lyrics(path) if path else ()
+            open_details(self.session,'Text skladby',lines or ('Lokálny text skladby nie je dostupný',));return
+        if self.module!='radio' or self.radio_meta is None or self.finished or self.failed or not self.picture:return
+        try:
+            request=self.radio_meta.lyrics_request()
+            if request is not None:
+                from .radio_lyrics import open_lyrics
+                open_lyrics(self.session,request)
+        except Exception:pass
+    def show_epg(self):
+        if self.module=='localmedia':
+            from .radio_extras import open_details
+            from .common_player import native_stream_details
+            service=self.current_service();lines=[self.title]
+            if service is not None:
+                d=native_stream_details(service,iServiceInformation,video=not self.audio)
+                lines.extend(str(v) for v in (d.get('resolution'),d.get('quality'),d.get('bitrate')) if v)
+                try:
+                    info=service.info()
+                    for field,label in (('sTagArtist','Umelec'),('sTagTitle','Titul'),('sTagAlbum','Album'),('sTagGenre','Žáner'),('sTagDate','Rok')):
+                        k=getattr(iServiceInformation,field,None)
+                        if k is not None:
+                            val=info.getInfoString(k)
+                            if val:lines.append(_portal_tr(label)+': '+self._safe(val))
+                except Exception:pass
+            open_details(self.session,_portal_tr('Informácie o médiu'),lines);return
+        if self.module=='youtube':
+            from .radio_extras import open_details
+            lines=[self.title,_portal_tr('Kanál')+': '+(self.video_channel or 'YouTube'),_portal_tr('Rozlíšenie')+': '+(self.resolution or _portal_tr('Neznáme'))];service=self.current_service()
+            if service is not None:
+                _,_,quality=self._seek(service)
+                actual,format_label=native_video_quality(service,iServiceInformation)
+                if format_label:lines.append(_portal_tr('Kvalita')+': '+format_label)
+            open_details(self.session,_portal_tr('Informácie o videu'),lines);return
+        if not (self.guide.now or self.guide.next):return
+        try:
+            from Screens.MessageBox import MessageBox
+            lines=[]
+            for label,e in (('Teraz',self.guide.now),('Nasleduje',self.guide.next)):
+                if e:lines.append(_portal_tr(label)+': '+datetime.fromtimestamp(e.start).strftime('%H:%M')+' '+self._safe(e.title))
+            self.session.open(MessageBox,'\n'.join(lines),MessageBox.TYPE_INFO)
+        except Exception:pass
+    def start_guide(self):
+        loader=self.guide_loader
+        if loader is None or self.guide_busy or self.guide_stop.is_set():return
+        self.guide_busy=True;self.guide_next_poll=monotonic()+60;stop=self.guide_stop;result=self.guide_result
+        def job():
+            r=None
+            try:r=loader(stop)
+            except Exception:pass
+            if not stop.is_set():
+                try:result.put_nowait(r if isinstance(r,GuideSnapshot) else None)
+                except Exception:pass
+        Thread(target=job,daemon=True).start()
+    def _guide_tick(self):
+        try:
+            new=self.guide_result.get_nowait();self.guide_busy=False
+            if new is not None:self.guide=new
+        except Empty:pass
+        now=int(time());current=self.guide.now;following=self.guide.next
+        if current and current.stop<=now:
+            self.guide=GuideSnapshot(following if following and following.start<=now<following.stop else None,following if following and following.start>now else None)
+            self.guide_next_poll=0
+        elif current is None and following and following.start<=now:
+            self.guide=GuideSnapshot(following if now<following.stop else None,None);self.guide_next_poll=0
+        if (self.picture or self.kind=='livetv' and self.started) and self.guide_loader is not None and monotonic()>=self.guide_next_poll:self.start_guide()
+    def start(self):
+        if self.started or self.finished:return
+        self.started=True;self.startup_seconds=15 if self.kind in ('vod','localmedia') or self.module=='youtube' and self.action.payload.retry_loader is not None else 5;self.tune_budget=monotonic()+self.startup_seconds;self.render_bar()
+        payload=self.action.payload;self.action=None
+        if isinstance(payload,WorldPlaybackRequest):
+            self.initial_job=AlternateJob(payload.loader);self.timer.start(150,False)
+            return
+        self._tune(payload)
+    def _initial_tick(self,current):
+        # The old Live TV opened its screen before resolving a public source.
+        # Keep the previous service untouched until the selected URL is ready.
+        if current is not None and not same(current,self.previous):
+            self.fail('služba bola zmenená');return
+        ready,value=self.initial_job.poll()
+        if not ready:return
+        job,self.initial_job=self.initial_job,None;job.close()
+        if not isinstance(value,Action) or not isinstance(value.payload,MediaSource) or not value.payload.public or bool(value.payload.camera)!=(self.kind=='camera'):
+            Thread(target=AlternateJob.dispose,args=(value,),daemon=True).start();self.fail('zdroj neposkytol prehrávanie');return
+        self.title=value.title;self.tune_budget=monotonic()+5.
+        self._tune(value.payload)
+    def _tune(self,payload):
+        if self.module in ('livetv','radio','youtube','localmedia'):
+            self._reset_stream_details()
+            self._stream_source(payload)
+        try:
+            if self.audio_switch:self.audio_switch.reset(payload)
+            url=payload.url;p=urlsplit(url) if self.module!='localmedia' else None;self.video_channel=payload.video_channel;self.video_live=payload.video_live
+            self.artwork_stop.set();self.artwork_stop=Event();self.artwork_result=Queue(maxsize=1);self.artwork_path='';self.artwork_loader=payload.artwork_loader;self.mark=payload.mark
+            if self.module=="iptv":self.guide=payload.guide_snapshot or GuideSnapshot();self.bar_deadline=0.
+            self.on_confirmed=payload.on_confirmed;self.on_progress=payload.on_progress;self.resume_position=payload.resume_position;self.resume_duration=payload.resume_duration;self.resume_pending=bool(self.resume_position);self.session_owner=payload.owner;self.sequence=list(payload.sequence);self.guide_loader=payload.epg_loader
+            if self.module=='livetv':
+                self.guide=payload.guide_snapshot or GuideSnapshot()
+                if not payload.camera and self.selection is not None:
+                    selection=self.selection;self.guide_loader=lambda stop:selection_guide(selection,stop)
+                if not payload.camera:self.start_guide()
+            self.retry_loader=payload.retry_loader if self.module in ('livetv','youtube') else None
+            self.previous_loader=payload.previous_loader if self.module=='livetv' else None
+            self.next_loader=payload.next_loader if self.module=='youtube' else None
+            if payload.headers:raise ValueError('Source requires additional session handling')
+            self.provider_still=False;self.ct_slate=False
+            if self.module=='livetv':
+                from .worldtv_vendor.ct_live import CtRightsSlate
+                self.ct_slate=isinstance(payload.url,CtRightsSlate)
+                from .worldtv_session import ProviderStill
+                from .worldtv_vendor.stvr import StvrPlaceholder
+                if isinstance(payload.url,StvrPlaceholder) and isinstance(getattr(payload.owner,'frames',None),ProviderStill):
+                    self.provider_still=True;self.media_format='JPEG'
+                    self._start_frames(payload.owner.frames);return
+            if payload.frame_feed is not None:
+                if self.module!='livetv' or not payload.camera:raise ValueError('Invalid native camera')
+                self._start_frames(payload.frame_feed);return
+            if self.module=='localmedia':
+                from pathlib import Path
+                from .local_media import valid_file
+                if not payload.local_file:raise ValueError('Invalid local media source')
+                valid_file(Path(url));address=url;self.audio=payload.media_type=='audio';self.resume_completed=False;self.progress_after=0;self.local_native_started=False
+            elif payload.local_recording:
+                if self.module!='radio':raise ValueError('Invalid local player')
+                address=url
+            elif self.module in ('radio','livetv') and payload.public:address=url
+            elif self.module=='youtube' and payload.public:
+                # The existing module supplies an already validated media URI.
+                # Hand it to the native receiver unchanged; no app proxy.
+                if p.scheme!='https':raise ValueError('Public video requires HTTPS')
+                address=url
+            elif self.module=='iptv':
+                # The subscriber-selected HTTP(S) address goes directly to native
+                # GStreamer. No application proxy, remux, or alternate station.
+                # Native Enigma2 may log its own service reference locally.
+                if p.scheme not in ('http','https'):raise ValueError('Invalid IPTV address')
+                address=url
+            else:
+                if p.scheme!='https':raise ValueError('Private source requires HTTPS')
+                ctor=PrivateHLSRelay if payload.media_type=='hls' or p.path.lower().endswith('.m3u8') else PrivateMediaRelay
+                self.relay=ctor(url,timeout=5);address=self.relay.address
+            service_type=4097
+            if self.module=='livetv':
+                # The controller already selected the locally available
+                # configured backend. Only native failure is authoritative.
+                service_type=payload.service_type
+            elif self.module in ('iptv','localmedia') and payload.service_type!=4097:
+                from .iptv_player_settings import available_players
+                if payload.service_type not in available_players():raise ValueError('Selected player is not available')
+                service_type=payload.service_type
+            elif self.module=='youtube' and payload.service_type in (5001,5002):
+                from .video_capabilities import dash_available
+                from .youtube.vendor.player_capabilities import service_player_available
+                available=service_player_available('gst' if payload.service_type==5001 else 'exte')
+                if not available and not (payload.service_type==5002 and dash_available()):raise ValueError('Selected player is not available')
+                service_type=payload.service_type
+            if self.module=='localmedia':
+                from .local_media import native_reference
+                self.ref=native_reference(Path(address),service_type,ref_factory=eServiceReference)
+            else:self.ref=eServiceReference(service_type,0,str(address))
+            if self.module=='livetv' and callable(getattr(self.ref,'setName',None)):self.ref.setName(self.title)
+            if self.module=='iptv':
+                # Linear IPTV uses the physically verified TV service classification.
+                # VOD is a native media reference, not a DVB TV service.
+                # Exact provider path must survive reference construction.
+                if service_type==4097 and self.kind!='vod' and callable(getattr(self.ref,'setData',None)):self.ref.setData(0,1)
+                if self.ref.getPath()!=address or not self.ref.valid() or self.ref.type!=service_type:
+                    raise ValueError('Native IPTV reference mismatch')
+            if self.module=='localmedia':
+                if self.ref.getPath()!=address:raise ValueError('Local native path mismatch')
+                self._start_artwork()
+            if self.module=='youtube' and payload.public:
+                if self.ref.getPath()!=address or not self.ref.valid() or self.ref.type!=service_type:raise ValueError('Native video reference mismatch')
+                # The local/preview image is independent of decoder startup.
+                self._start_artwork()
+            if self.module=='iptv':self['startup_cover'].show()
+            elif self.module=='livetv':self['startup_cover'].hide()
+            self.owns_nav=True
+            self.native_tuning=True;self.tune_started=monotonic()
+            if self.module!='localmedia':self.session.nav.stopService()
+            self._set_tune_deadline()
+            # Bypass channel-list adjustment for the selected, opaque IPTV
+            # reference only. Keep the receiver's parental controls enabled.
+            if self.module=='localmedia':
+                # MediaPlayer passes the exact FileList reference to Navigation.
+                r=self.session.nav.playService(self.ref)
+            elif self.module in ('iptv','livetv') or self.module=='youtube' and payload.public:
+                try:r=self.session.nav.playService(self.ref,forceRestart=True,adjust=False)
+                except TypeError:
+                    try:r=self.session.nav.playService(self.ref,forceRestart=True)
+                    except TypeError:r=self.session.nav.playService(self.ref)
+            else:
+                try:r=self.session.nav.playService(self.ref,forceRestart=True)
+                except TypeError:r=self.session.nav.playService(self.ref)
+            self.native_tuning=False
+            if r not in (0,None):raise ValueError('Native service start failed')
+            if self.module=='livetv':self._start_artwork()
+            self.timer.start(250,False)
+        except Exception:
+            self.native_tuning=False;self._alternate_or_fail('zdroj sa nepodarilo spustiť')
+    def _start_frames(self,feed):
+        if self.frame_factory is None:
+            from .camera_surface import CameraSurface
+            from enigma import ePicLoad
+            factory=lambda widget,source:CameraSurface(widget,source,ePicLoad)
+        else:factory=self.frame_factory
+        self.frame_surface=factory(self['camera_frame'],feed)
+        self.ref=None;self.owns_nav=True;self.session.nav.stopService()
+        self._set_tune_deadline();self.timer.start(250,False)
+    def _set_tune_deadline(self):
+        now=monotonic()
+        if self.module in ('livetv','localmedia'):
+            # Native tune/EOF events and EXIT are authoritative. A decoder
+            # that has not exposed width/height after 5s is still buffering.
+            self.deadline=now+5.;return
+        if self.tune_budget<=now:raise ValueError('Shared playback deadline elapsed')
+        self.deadline=min(self.tune_budget,now+(5 if self.module=='youtube' else 3)) if self.retry_loader is not None else self.tune_budget
+    def _frame_tick(self,current):
+        if current is not None:
+            self.owns_nav=False;self.fail('služba bola zmenená');return
+        f=self.frame_surface;f.poll()
+        if f.error:
+            self._alternate_or_fail('obraz sa nepodarilo zobraziť' if self.provider_still else 'kameru sa nepodarilo zobraziť');return
+        if f.last_display is not None:
+            if not self.picture:
+                self['startup_cover'].hide();self.picture=True;arm_bar(self,monotonic());self.retry_loader=None;self.resolution='%d × %d'%f.dimensions;self._status='Poskytovateľ momentálne nevysiela online' if self.provider_still else 'Živá kamera';self._confirm_played();self._start_artwork();self.render_bar()
+            elif not self.provider_still and monotonic()-f.last_display>10:self.fail('kamera prestala posielať obraz')
+            else:self.render_bar()
+        elif monotonic()>=self.deadline:self._status='Čakám na obraz • EXIT';self.render_bar()
+    def request_radio_list(self):
+        if not (self.radio_cover and self.picture and not self.finished and not self.failed and not self.list_open and self.selection is not None and self.switch_job is None and self.retry_job is None):return
+        from .radio_player_browse import RadioPlayerBrowse
+        selection=self.selection;visible=self.bar.visible;self.list_open=True;hide_bar(self)
+        if self.karaoke:self.karaoke.hide()
+        def done(action=None):
+            self.list_open=False
+            if self.finished or self.failed:return
+            if isinstance(action,Action) and action.kind=='play' and (action.payload.public or action.payload.user_supplied) and action.payload.media_type=='audio' and action.selection is not None and action.selection.selected_id!=selection.selected_id:
+                current=self.session.nav.getCurrentlyPlayingServiceReference()
+                if same(current,self.ref):self.close(action);return
+            if visible:show_bar(self,monotonic())
+        try:self.session.openWithCallback(done,RadioPlayerBrowse,selection)
+        except Exception:self.list_open=False;show_bar(self,monotonic()) if visible else None
+    def request_list(self):
+        if self.radio_cover:return self.request_radio_list()
+        if self.module not in ('livetv','localmedia') or not self.picture or self.finished or self.failed or self.list_open or self.switch_job is not None or self.retry_job is not None or self.selection is None:return
+        if self.module=='localmedia':
+            from .local_media_browse import LocalBrowse as PlayerBrowse
+        else:from .classic_player_browse import PlayerBrowse
+        from dataclasses import replace
+        selection=self.selection;visible=self.bar.visible;self.list_open=True;hide_bar(self)
+        def done(key=None):
+            self.list_open=False
+            if self.finished or self.failed:return
+            if visible:show_bar(self,monotonic())
+            if key is None or key==selection.selected_id or self.selection is not selection:return
+            if not any(r.id==key and r.enabled for r in selection.rows):return
+            def load(stop):
+                action=selection.load(key,stop)
+                if not isinstance(action,Action) or action.kind!='play':return action
+                return replace(action,selection=replace(selection,selected_id=key))
+            self.switch_mode='list';self.switch_job=AlternateJob(load);self.switch_deadline=float('inf') if self.module=='livetv' else monotonic()+8
+            self.switch_notice='Načítavam vybranú položku…';show_bar(self,monotonic());self.render_bar(self.current_service())
+        try:self.session.openWithCallback(done,PlayerBrowse,selection)
+        except Exception:self.list_open=False;show_bar(self,monotonic()) if visible else None
+    def request_previous(self):
+        if self.module!='livetv' or not self.picture or self.finished or self.failed or self.switch_job is not None or self.retry_job is not None or self.previous_loader is None:return
+        self.switch_mode='previous';self.switch_job=AlternateJob(self.previous_loader);self.switch_deadline=float('inf') if self.module=='livetv' else monotonic()+8
+        # Keep the existing confirmed station until its exact predecessor is prepared.
+        self.switch_notice='Načítavam predchádzajúcu stanicu…';show_bar(self,monotonic());self.render_bar(self.current_service())
+    def _queue_next(self):
+        loader=self.next_loader;self.next_loader=None
+        if loader is None or self.finished or self.failed or self.switch_job is not None:return False
+        self.switch_mode='queue';self.switch_job=AlternateJob(loader);self.switch_deadline=monotonic()+35
+        self.switch_notice='Načítavam ďalšie video…';show_bar(self,monotonic());self.render_bar(self.current_service());return True
+    def _switch_tick(self,current):
+        job=self.switch_job;ready,value=job.poll()
+        if not ready:
+            if monotonic()>=self.switch_deadline:
+                self.switch_job=None;job.close()
+                if self.switch_mode=='queue':self.fail('ďalšie video neodpovedá');return True
+                self.switch_notice='Vybraná položka neodpovedá' if self.switch_mode=='list' else 'Predchádzajúca stanica neodpovedá';self.render_bar(self.current_service());arm_bar(self,monotonic())
+            return False
+        self.switch_job=None;job.close()
+        if not isinstance(value,Action) or value.kind!='play' or (not value.payload.local_file if self.module=='localmedia' else not value.payload.public or value.payload.media_type=='audio'):
+            Thread(target=AlternateJob.dispose,args=(value,),daemon=True).start()
+            if self.switch_mode=='queue':self.fail('ďalšie video nie je dostupné');return True
+            self.switch_notice='Vybraná položka nie je dostupná' if self.switch_mode=='list' else 'Predchádzajúca stanica nie je dostupná';self.render_bar(self.current_service());arm_bar(self,monotonic());return False
+        if current is not None and not same(current,self.ref):
+            Thread(target=AlternateJob.dispose,args=(value,),daemon=True).start();self.owns_nav=False;self.fail('služba bola zmenená');return True
+        if self.module=='localmedia':self._save_progress()
+        self._close_subtitles()
+        try:
+            if self.owns_nav and current is not None:self.session.nav.stopService()
+        except Exception:
+            Thread(target=AlternateJob.dispose,args=(value,),daemon=True).start();self.switch_notice='Stanica sa nedá prepnúť';return False
+        self._release();self.switch_notice=''
+        self.guide_stop=Event();self.guide_result=Queue(maxsize=1);self.guide=GuideSnapshot();self.guide_busy=False;self.guide_next_poll=0
+        self.tune_budget=monotonic()+(15 if self.module=='youtube' and value.payload.retry_loader is not None else 5);self.title=value.title;self.selection=value.selection;self.kind='localmedia' if self.module=='localmedia' else 'youtube' if self.module=='youtube' else 'camera' if value.payload.camera else 'livetv';self.picture=False;self.resolution='';self.paused=False;self._status='Pripájam…'
+        self.render_bar();show_bar(self,monotonic());self._tune(value.payload);return True
+    def _alternate_or_fail(self,reason):
+        loader=self.retry_loader;self.retry_loader=None
+        if not loader or self.picture or self.finished or self.failed or self.module!='livetv' and monotonic()>=self.tune_budget:
+            self.fail(reason);return
+        try:
+            current=self.session.nav.getCurrentlyPlayingServiceReference()
+            if current is not None and not same(current,self.ref) and not same(current,self.previous):
+                self.owns_nav=False;self.fail('služba bola zmenená');return
+            if self.owns_nav and same(current,self.ref):self.session.nav.stopService()
+            self._release_source()
+            self.retry_job=AlternateJob(loader);self.retry_deadline=float('inf') if self.module=='livetv' else self.tune_budget
+            self._status='Skúšam alternatívny zdroj…';self.render_bar();show_bar(self,monotonic());self.timer.start(250,False)
+        except Exception:self.fail(reason)
+    def _retry_tick(self):
+        job=self.retry_job
+        if monotonic()>=self.retry_deadline:self.fail('bez potvrdeného prehrávania po 5 s');return
+        ready,value=job.poll()
+        if not ready:
+            if monotonic()>=self.retry_deadline:self.fail('alternatívny zdroj neodpovedá')
+            return
+        self.retry_job=None;job.close()
+        if not isinstance(value,MediaSource) or not value.public or value.media_type=='audio':
+            Thread(target=AlternateJob.dispose,args=(value,),daemon=True).start()
+            self.fail('žiadny dostupný zdroj');return
+        self._status='Pripájam alternatívny zdroj…';self.render_bar();self._tune(value)
+    def check(self):
+        if self.finished:return
+        self._recording_tick()
+        try:self.artwork_path=self.artwork_result.get_nowait()
+        except Empty:pass
+        if self.finished:return
+        if self.failed:
+            if self.recorder is None or not self.recorder.snapshot().active:self.timer.stop()
+            else:self.render_bar()
+            return
+        expire_bar(self,monotonic())
+        if self.audio_switch and self.audio_switch.tick():
+            if self.karaoke:self.karaoke.hide()
+            return
+        current=self.session.nav.getCurrentlyPlayingServiceReference()
+        if self.initial_job is not None:self._initial_tick(current);return
+        if current is not None and not same(current,self.ref) and (self.module=='iptv' or not same(current,self.previous)):
+            if self.module=='iptv':self['startup_cover'].show()
+            self.owns_nav=False;self.fail("požadovaná služba nebola spustená");return
+        if self.switch_job is not None and self._switch_tick(current):return
+        if self.retry_job is not None:
+            self._retry_tick();return
+        if self.frame_surface is not None:
+            if self.provider_still:self._guide_tick()
+            self._frame_tick(current);return
+        ok=False;w=h=-1
+        if same(current,self.ref):
+            try:
+                service=self.session.nav.getCurrentService()
+                if self.audio:
+                    tracks=service.audioTracks() if service else None
+                    ok=bool(tracks and tracks.getNumberOfTracks()>0)
+                else:
+                    info=service.info() if service else None
+                    w=info.getInfo(iServiceInformation.sVideoWidth) if info else -1
+                    h=info.getInfo(iServiceInformation.sVideoHeight) if info else -1
+                    ok=w>0 and h>0
+            except Exception:ok=False
+        if self.module=='localmedia' and same(current,self.ref) and self.local_native_started:ok=True
+        # Require actual bytes from our exact selected source before revealing it.
+        if self.module=='iptv' and self.relay is not None and getattr(self.relay,'media_bytes',0)<=0:ok=False
+        if ok and not self.picture:
+            self['startup_cover'].hide()
+            self.retry_loader=None;self.picture=True;self.resolution="RADIO" if self.audio else "%d × %d"%(w,h) if w>0 and h>0 else ""
+            self._status="Zvuk spustený" if self.audio else "Živá kamera" if self.kind=='camera' else "Živé vysielanie" if self.kind in ('iptv','livetv') else "Prehrávanie"
+            arm_bar(self,monotonic())
+            self.resume_deadline=monotonic()+10;self.start_guide();self._confirm_played();self._start_artwork()
+            if self.radio_url:
+                try:
+                    if self.metadata_factory is None:
+                        from .player_metadata import RadioMetadataBridge
+                        factory=RadioMetadataBridge
+                    else:factory=self.metadata_factory
+                    self.radio_meta=factory(self.radio_url,self.title)
+                except Exception:self.radio_meta=None
+        if self.picture and self.radio_meta is not None and same(current,self.ref):
+            try:self.radio_view=self.radio_meta.tick(self.session.nav.getCurrentService(),iServiceInformation)
+            except Exception:pass
+        self._guide_tick()
+        if self.picture:self._resume_tick()
+        service=self.current_service() if self.picture else None
+        self.render_bar(service)
+        self._sync_karaoke(service)
+        # IPTV playback is native. A slow decoder is not a rejected stream.
+        # Never stop the exact selected stream just because local metadata is late.
+        # The receiver's own refusal/EOF and EXIT remain authoritative.
+        if not self.picture and self.module in ('iptv','livetv','localmedia') and monotonic()>=self.deadline:
+            self._status='Čakám na prehrávač • EXIT';self.render_bar();return
+        if not self.picture and monotonic()>=self.deadline:
+            code=getattr(self.relay,'last_http_status',None)
+            self._alternate_or_fail(("server HTTP %s"%code) if isinstance(code,int) and code>=300 else "bez potvrdeného prehrávania po %d s"%getattr(self,"startup_seconds",5))
+    def _start_artwork(self):
+        loader=self.artwork_loader;self.artwork_loader=None
+        if loader is None:return
+        stop,result=self.artwork_stop,self.artwork_result
+        def run():
+            try:
+                path=loader(stop)
+                if isinstance(path,str) and not stop.is_set():result.put_nowait(path)
+            except Exception:pass
+        Thread(target=run,daemon=True,name='warder-artwork').start()
+    def _resume_tick(self):
+        if self.on_progress is None or self.kind not in ('vod','localmedia') or self.resume_completed:return
+        service=self.current_service()
+        if service is None:return
+        pos,total,_=self._seek(service)
+        if self.resume_pending:
+            if total is None:
+                if monotonic()>=self.resume_deadline:self.resume_pending=False
+                return
+            self.resume_pending=False
+            if abs(total-self.resume_duration)<=max(15,self.resume_duration*.05) and self.resume_position<total-30:
+                try:
+                    seek=service.seek()
+                    if callable(getattr(seek,'seekTo',None)) and seek.seekTo(int(self.resume_position*90000)) in (None,0):
+                        self._status='Pokračujem v prehrávaní'
+                except Exception:pass
+            self.progress_after=monotonic()+30;return
+        if total is not None and monotonic()>=self.progress_after:
+            self.progress_after=monotonic()+30;self._save_progress()
+    def _save_progress(self,completed=False):
+        callback=self.on_progress
+        if callback is None or not self.picture or self.resume_pending or self.resume_completed:return
+        service=self.current_service()
+        if service is None:return
+        p,d,_=self._seek(service)
+        if p is None or d is None or not 1<=d<=172800:return
+        p,d=int(p),int(d);stamp=time_ns()
+        if completed:p=d;self.resume_completed=True
+        def save():
+            try:callback(min(p,d),d,stamp)
+            except Exception:pass
+        Thread(target=save,daemon=True,name='warder-resume-state').start()
+    def _confirm_played(self):
+        callback=self.on_confirmed;self.on_confirmed=None
+        if callback is None:return
+        def save():
+            try:callback()
+            except Exception:pass
+        Thread(target=save,daemon=True,name="warder-confirmed-playback").start()
+    def _local_native_start(self):
+        if self.module=='localmedia' and self.owns_nav and not self.finished and not self.failed and same(self.session.nav.getCurrentlyPlayingServiceReference(),self.ref):self.local_native_started=True
+    def _local_decode_error(self):
+        if self.module=='localmedia' and not self.finished and not self.failed and same(self.session.nav.getCurrentlyPlayingServiceReference(),self.ref):self.fail('Prehrávač nedokáže dekódovať tento súbor')
+    def _native_tune_failed(self):
+        if self.module not in ('livetv','localmedia') or self.finished or self.failed or self.native_tuning or self.initial_job is not None or not self.owns_nav or self.ref is None:return
+        current=self.session.nav.getCurrentlyPlayingServiceReference()
+        if current is not None and not same(current,self.ref):return
+        if self.picture:self.fail('prehrávač ukončil službu')
+        else:self._alternate_or_fail('prehrávač odmietol službu')
+    def eof(self):
+        # Ignore old-service EOF while native service is changing.
+        if not self.started or self.finished or self.failed or self.frame_surface is not None or self.native_tuning or self.initial_job is not None:return
+        if self.audio_switch and self.audio_switch.pending:return
+        current=self.session.nav.getCurrentlyPlayingServiceReference()
+        if self.module=='livetv' and self.ref is not None and same(current,self.ref):
+            if self.ct_slate and monotonic()-self.tune_started>=2:
+                # The broadcaster's own finite rights notice loops exactly
+                # as in the standalone Live TV. Never change its URL.
+                self.native_tuning=True
+                try:
+                    self.tune_started=monotonic();self.session.nav.stopService()
+                    if self.session.nav.playService(self.ref) not in (None,0):raise ValueError('Native service start failed')
+                except Exception:self.fail('informačnú obrazovku nemožno zobraziť')
+                finally:self.native_tuning=False
+                return
+            if not self.picture:self._alternate_or_fail('zdroj ukončil prehrávanie');return
+        if self.module=='localmedia' and not self.picture and same(current,self.ref):
+            self.fail('Prehrávač ukončil súbor');return
+        if self.picture and same(current,self.ref):
+            self._save_progress(completed=True)
+            if self.recorder is not None and self.recorder.snapshot().active:self.recorder.stop();self.fail('Prehrávanie sa skončilo')
+            elif self.sequence:self.next_clip()
+            elif self.module=='youtube' and (self.switch_job is not None or self._queue_next()):return
+            elif self.module=='localmedia' and self._queue_local_next():return
+            else:self.close()
+    def _queue_local_next(self):
+        selection=self.selection
+        if selection is None or not selection.auto_next or self.switch_job is not None:return False
+        from dataclasses import replace
+        ids=[r.id for r in selection.rows if r.enabled]
+        at=ids.index(selection.selected_id)
+        if at+1>=len(ids):return False
+        key=ids[at+1]
+        def load(stop):return replace(selection.load(key,stop),selection=replace(selection,selected_id=key))
+        self.switch_mode='queue';self.switch_job=AlternateJob(load);self.switch_deadline=monotonic()+15
+        self.switch_notice='Načítavam ďalšiu položku…';show_bar(self,monotonic());return True
+    def next_clip(self):
+        # Ordered clips of the same selected source only; never another station.
+        payload=self.sequence.pop(0)
+        if self.module!='livetv' or not payload.public or payload.headers:
+            self.fail("ďalšiu reportáž nemožno prehrať");return
+        try:
+            self._close_subtitles();self.picture=False;self.resolution=''
+            self._reset_stream_details();self._stream_source(payload)
+            from .iptv_player_settings import available_players
+            service_type=payload.service_type if payload.service_type in available_players() else 4097
+            self.ref=eServiceReference(service_type,0,payload.url)
+            self.session.nav.stopService();self.tune_budget=monotonic()+5;self.deadline=self.tune_budget
+            try:r=self.session.nav.playService(self.ref,forceRestart=True)
+            except TypeError:r=self.session.nav.playService(self.ref)
+            if r not in (0,None):raise ValueError("Native service start failed")
+        except Exception:self.fail("ďalšia reportáž sa nespustila")
+    def _sync_karaoke(self,service=None):
+        if self.karaoke is None:return
+        if service is None and self.picture:service=self.current_service()
+        pos,total,_=self._seek(service) if service is not None else (None,None,None)
+        self.karaoke.tick(pos,total,visible=not self.list_open and not self.failed and self.picture,bar_visible=self.bar.visible)
+    def toggle(self):
+        if self.failed:self.request_exit();return
+        if self.bar.visible:hide_bar(self)
+        else:
+            show_bar(self,monotonic())
+        # Update the native lyric viewport in the same GUI event, not one
+        # timer tick later. Other players have no karaoke object.
+        self._sync_karaoke()
+    def fail(self,reason):
+        if self.finished or self.failed:return
+        self._close_subtitles();self.failed=True;self.action=None
+        if self.module=='iptv':self['startup_cover'].show()
+        if self.recorder is not None and self.recorder.snapshot().active:self.recorder.stop();self.timer.start(250,False)
+        else:self.timer.stop()
+        # Do not silently restore a different station under a misleading selected title.
+        try:
+            if self.owns_nav and same(self.session.nav.getCurrentlyPlayingServiceReference(),self.ref):self.session.nav.stopService()
+        except Exception:pass
+        shown_art=self.artwork_path if self.module=='youtube' else ''
+        self._release()
+        if shown_art:self.artwork_path=shown_art
+        self._status=reason+" • EXIT";self.render_bar();show_bar(self,monotonic())
+    def _release(self):
+        if self.karaoke:self.karaoke.close();self.karaoke=None
+        if self.audio_switch:self.audio_switch.reset()
+        self.guide_stop.set();self.guide_loader=None;self.artwork_stop.set();self.artwork_loader=None;self.artwork_path=''
+        if self.radio_meta is not None:self.radio_meta.close();self.radio_meta=None
+        self.radio_url=None;self.retry_loader=None;self.previous_loader=None;self.next_loader=None;self.selection=None;self.on_confirmed=None;self.on_progress=None
+        if self.initial_job is not None:self.initial_job.close();self.initial_job=None
+        if self.switch_job is not None:self.switch_job.close();self.switch_job=None
+        if self.retry_job is not None:self.retry_job.close();self.retry_job=None
+        self._release_source()
+    def _reset_stream_details(self):
+        for name in ('bitrate_meter','decoder_bitrate'):
+            meter=getattr(self,name,None)
+            if meter is not None:meter.close()
+        self.source_address='';self.media_format=''
+
+    def _stream_source(self,payload):
+        from .common_player import source_origin
+        if self.module=='localmedia':
+            self.source_address='';self.media_format=payload.mark;return
+        origin=source_origin(payload.url) if not payload.local_recording else ''
+        try:
+            if urlsplit(origin).hostname in ('localhost','127.0.0.1','::1'):origin=''
+        except ValueError:origin=''
+        if payload.camera and getattr(getattr(payload.owner,'choice',None),'id','').startswith('proxy:'):
+            try:
+                from .worldtv_vendor.player_routes import proxy_details
+                _,target,_=proxy_details(payload.url)
+                origin=source_origin(target)
+            except (ValueError,TypeError):pass
+        self.source_address=origin
+        self.media_format='MJPEG' if payload.frame_feed is not None else {'hls':'HLS','ts':'TS'}.get(payload.media_type,'')
+
+    def _release_source(self):
+        if self.module in ('livetv','radio','youtube','localmedia'):self._reset_stream_details()
+        frame=self.frame_surface;self.frame_surface=None
+        if frame is not None:
+            try:frame.close()
+            except Exception:pass
+        self.sequence=[]
+        owner=self.session_owner;self.session_owner=None
+        if owner is not None:
+            from threading import Thread
+            Thread(target=owner.close,daemon=True).start()
+        r=self.relay;self.relay=None
+        if r is not None:
+            # Avoid waiting for TLS/server shutdown on Enigma2 main thread.
+            from threading import Thread
+            Thread(target=r.close,daemon=True).start()
+    def stop(self):
+        if self.finished:return
+        self._save_progress();self._close_subtitles();self.finished=True;self.timer.stop();self.action=None
+        if self.recorder is not None and self.recorder.snapshot().active:self.recorder.stop()
+        try:switch_owned=bool(self.audio_switch and self.audio_switch.owns(self.session.nav.getCurrentlyPlayingServiceReference()))
+        except Exception:switch_owned=False
+        self._release();self.bar.close()
+        try:
+            current=self.session.nav.getCurrentlyPlayingServiceReference()
+            if self.owns_nav and (switch_owned or current is None or same(current,self.ref)):
+                if self.previous is not None:self.session.nav.playService(self.previous)
+                elif same(current,self.ref):self.session.nav.stopService()
+        except Exception:pass
+        self.owns_nav=False
+
+def play(session,action,source,on_close=None,radio_cover=False,radio_station_art="",radio_song=()):
+    if on_close is not None:session.openWithCallback(on_close,PortalPlayer,action,source.module,radio_cover=radio_cover,radio_station_art=radio_station_art,radio_song=radio_song)
+    else:session.open(PortalPlayer,action,source.module)
+play.supports_close_callback=True

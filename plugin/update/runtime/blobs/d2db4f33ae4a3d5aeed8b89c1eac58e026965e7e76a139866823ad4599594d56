@@ -1,0 +1,52 @@
+"""Resolve TA3 from the public Livebox player configuration, without storing HLS URLs."""
+import json
+import re
+from .preview_hls import AutomaticMedia, PublicFetch, checked_url
+
+CONFIG = "https://embed.livebox.cz/ta3_v2/live-source.js"
+CDN = re.compile(r"n[0-9]{1,3}\.stv\.livebox\.sk")
+
+
+def media_host(host):
+    return bool(host and CDN.fullmatch(host))
+
+
+def parse_source(raw):
+    text = raw.decode("utf-8-sig")
+    match = re.search(r"\bmy\.embedurl\s*=\s*(\[[^\[\]]*\])", text)
+    if not match:
+        raise ValueError("Invalid TA3 player response")
+    entries = json.loads(match[1])
+    if not entries or not isinstance(entries[0], dict):
+        raise ValueError("Missing TA3 broadcast")
+    url = entries[0].get("src")
+    if isinstance(url, str) and url.startswith("//") and not url.startswith("///"):
+        url = "https:" + url
+    dest = checked_url(url)
+    if not media_host(dest.hostname) or dest.path != "/ta3/1.smil/playlist.m3u8":
+        raise ValueError("Unexpected TA3 broadcast origin")
+    return url
+
+
+def resolve_stream(stop, fetch=None):
+    if stop.is_set():
+        raise InterruptedError()
+    request = fetch or PublicFetch(host_allowed=lambda h: h == "embed.livebox.cz")
+    effective, data = request(CONFIG, 16384, stop)
+    if stop.is_set():
+        raise InterruptedError()
+    if effective != CONFIG:
+        raise ValueError("Unexpected TA3 player configuration")
+    return parse_source(data)
+
+
+class PreviewMedia(AutomaticMedia):
+    def __init__(self, request=None, resolver=resolve_stream):
+        self.entry = self.current = None
+        self.request = request or PublicFetch(host_allowed=media_host)
+        self.resolver = resolver
+
+    def candidates(self, stop):
+        if self.entry is None:
+            self.entry = self.resolver(stop)
+        yield from super().candidates(stop)

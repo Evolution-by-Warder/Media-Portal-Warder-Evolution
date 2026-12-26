@@ -1,0 +1,72 @@
+"""Repeat the one-program, single-packet PSI in the France 24 MPEG-TS pilot."""
+PACKET=188
+PERIOD=70
+
+def pid(packet):
+    return ((packet[1]&31)<<8)|packet[2]
+
+def section(packet,table):
+    if (packet[1]&0xc0)!=0x40 or (packet[3]&0xf0)!=0x10:
+        return None
+    start=5+packet[4]
+    if start+8>PACKET or packet[start]!=table:
+        return None
+    end=start+3+(((packet[start+1]&15)<<8)|packet[start+2])
+    if end>PACKET or end-start<12 or packet[start+5]&1==0 or packet[start+6:start+8]!=b"\x00\x00":
+        return None
+    raw=packet[start:end]
+    crc=0xffffffff
+    for byte in raw:
+        crc^=byte<<24
+        for _ in range(8):
+            crc=((crc<<1)&0xffffffff)^(0x04c11db7 if crc&0x80000000 else 0)
+    return raw if crc==0 else None
+
+class RepeatTables:
+    def __init__(self):
+        self.counter={}
+    def packet(self,p):
+        typ=pid(p)
+        n=self.counter.get(typ,p[3]&15)
+        self.counter[typ]=(n+1)&15
+        return p[:3]+bytes([(p[3]&240)|n])+p[4:]
+    def transform(self,data):
+        if not data or len(data)%PACKET:
+            raise ValueError("invalid TS size")
+        packets=[data[i:i+PACKET] for i in range(0,len(data),PACKET)]
+        if any(p[0]!=0x47 for p in packets):
+            raise ValueError("missing TS sync")
+        pat=next((p for p in packets[:24] if pid(p)==0 and section(p,0)),None)
+        if pat is None:
+            raise ValueError("no single-packet PAT at start")
+        pat_section=section(pat,0)
+        if (len(pat_section)-12)%4:
+            raise ValueError("invalid PAT")
+        entries=[(int.from_bytes(pat_section[i:i+2],"big"),
+                  ((pat_section[i+2]&31)<<8)|pat_section[i+3])
+                 for i in range(8,len(pat_section)-4,4)]
+        programs=[e for e in entries if e[0]]
+        if len(programs)!=1:
+            raise ValueError("preview is single-program only")
+        program,pmt_pid=programs[0]
+        if not 16<=pmt_pid<0x1fff:
+            raise ValueError("invalid PMT PID")
+        pmt=next((p for p in packets[:24] if pid(p)==pmt_pid and section(p,2)),None)
+        if pmt is None or int.from_bytes(section(pmt,2)[3:5],"big")!=program:
+            raise ValueError("no matching single-packet PMT at start")
+        sources={0:section(pat,0),pmt_pid:section(pmt,2)}
+        output=[]
+        kept=0
+        for p in packets:
+            typ=pid(p)
+            if typ in sources:
+                if section(p,0 if typ==0 else 2)!=sources[typ]:
+                    raise ValueError("PSI changed inside a segment")
+                continue
+            if kept%PERIOD==0:
+                output.extend((self.packet(pat),self.packet(pmt)))
+            output.append(p)
+            kept+=1
+        if not kept:
+            raise ValueError("empty programme")
+        return b"".join(output)

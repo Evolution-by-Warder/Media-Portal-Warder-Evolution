@@ -1,0 +1,73 @@
+"""Resolve Czech TN Live on the receiver through Nova's public player."""
+import json
+import re
+from .preview_hls import AutomaticMedia, PublicFetch, checked_url, lines_for
+
+PAGE = "https://tn.nova.cz/tnlive"
+STATION = "web:tn-live"
+EMBED = "https://media.cms.nova.cz/embed/tn-live-live?autoplay=1"
+
+
+class NovaRegionUnavailable(ValueError):
+    """Nova returned its own rights notice instead of video."""
+
+
+def is_tn_live(row):
+    return bool(row and row[0] == STATION and row[3].get("web_page") == PAGE)
+
+
+def parse_hls(payload):
+    html = payload.decode("utf-8-sig")
+    if re.search(r'class=["\'][^"\']*\bstep-unavailable\b', html, re.I):
+        raise NovaRegionUnavailable()
+    for match in re.finditer(r"\bprocessAdTagModifier\s*\(\s*(?=\{)", html):
+        try:
+            config, end = json.JSONDecoder().raw_decode(html, match.end())
+            if not html[end:].lstrip().startswith(")"):
+                continue
+            tracks = config["tracks"]["HLS"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not isinstance(tracks, list):
+            continue
+        for track in tracks[:10]:
+            if not isinstance(track, dict) or track.get("contentProtection") or track.get("drm"):
+                continue
+            url = track.get("src")
+            try:
+                if checked_url(url).path.lower().endswith(".m3u8"):
+                    return url
+            except ValueError:
+                continue
+    raise ValueError("Nova did not provide an HLS stream")
+
+
+def resolve_stream(stop, fetch_embed=None, fetch_media=None):
+    if stop.is_set():
+        raise InterruptedError()
+    embed = fetch_embed or PublicFetch(host_allowed=lambda h: h == "media.cms.nova.cz")
+    effective, payload = embed(EMBED, 512 * 1024, stop)
+    if effective != EMBED:
+        raise ValueError("Unexpected Nova player address")
+    url = parse_hls(payload)
+    if stop.is_set():
+        raise InterruptedError()
+    media = fetch_media or PublicFetch()
+    effective, manifest = media(url, 512 * 1024, stop)
+    lines = lines_for(manifest)
+    if not any(line.startswith(("#EXT-X-STREAM-INF:", "#EXTINF:")) for line in lines):
+        raise ValueError("Empty Nova HLS stream")
+    if stop.is_set():
+        raise InterruptedError()
+    return effective
+
+ 
+class PreviewMedia(AutomaticMedia):
+    def __init__(self):
+        self.entry = self.current = None
+        self.request = PublicFetch()
+
+    def candidates(self, stop):
+        if self.entry is None:
+            self.entry = resolve_stream(stop, fetch_media=self.request)
+        yield from super().candidates(stop)

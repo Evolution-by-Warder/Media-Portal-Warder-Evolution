@@ -1,0 +1,87 @@
+# -*- coding: utf-8 -*-
+"""General YouTube Home categories, without guessed account interests.
+
+One fixed Všetko + six rotating official categories. All Home chip labels are
+standard YouTube categories, never claimed to match the personalized web site.
+"""
+import re
+from .home_categories import rotating_categories
+
+VISIBLE_CHIPS = 7
+
+
+def build_home_chips(day=None, **unused):
+    result = []
+    for category_id, label in rotating_categories(day):
+        is_all = category_id == "0"
+        result.append({
+            "kind": "all" if is_all else "general",
+            "id": "category:" + category_id,
+            "category_id": category_id,
+            "label": label,
+            "title": "Popular videos" if is_all else label,
+        })
+    return result
+
+
+def dedupe_videos(items, limit=96):
+    result, seen = [], set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        vid = item.get("video_id")
+        if (not isinstance(vid, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid)
+                or vid in seen):
+            continue
+        seen.add(vid)
+        result.append(item)
+        if len(result) >= limit:
+            break
+    return result
+
+
+class PublicHomeVariety:
+    """Bounded, process-local memory of the first grid, not watch history."""
+
+    def __init__(self):
+        self._topic_index = None
+        self._shown = []
+
+    def next_topic(self, count, timestamp):
+        if count <= 0:
+            raise ValueError("No public discovery topics.")
+        if self._topic_index is None:
+            self._topic_index = int(timestamp // 1800) % count
+        index = self._topic_index
+        self._topic_index = (index + 1) % count
+        return index
+
+    def arrange(self, rows, visible):
+        """Prefer new videos, then keep channels varied within that first grid."""
+        rank = {video_id: i for i, video_id in enumerate(self._shown)}
+        indexed = list(enumerate(rows))
+        # Unseen videos first; if supply is thin, bring back the least recent.
+        ordered = sorted(indexed, key=lambda pair: rank.get(pair[1]["video_id"], -1))
+        first, rest, channels = [], [], set()
+        for pair in ordered:
+            video = pair[1]
+            channel = str(video.get("channel") or "").strip().casefold()
+            if len(first) < visible and video["video_id"] not in rank and (
+                    not channel or channel not in channels):
+                first.append(pair)
+                if channel:
+                    channels.add(channel)
+            else:
+                rest.append(pair)
+        fill = min(len(rest), max(0, visible - len(first)))
+        return [row for _, row in first + rest[:fill] + sorted(rest[fill:])]
+
+    def remember(self, rows, visible):
+        shown = [video["video_id"] for video in rows[:visible]]
+        shown_set = set(shown)
+        self._shown = ([video for video in self._shown if video not in shown_set]
+                       + shown)[-36:]
+
+
+PUBLIC_HOME_VARIETY = PublicHomeVariety()

@@ -1,0 +1,45 @@
+"""Optional camera rows in the TV data catalogue; never classified as TV."""
+
+import re
+from .media_sources import source_list
+from .preview_hls import checked_url
+from .youtube_live import youtube_ref, ID
+
+def camera_rows(entries, seen):
+    if not isinstance(entries,list) or len(entries)>2500:
+        return []
+    result=[]
+    for entry in entries:
+        if not isinstance(entry,dict):
+            continue
+        key,name=entry.get("id"),entry.get("name")
+        if (not isinstance(key,str) or not re.fullmatch(r"cam:[a-z0-9][a-z0-9_.:-]{0,112}",key)
+                or key in seen or not isinstance(name,str) or not name.strip()
+                or len(name)>120 or not name.isprintable()):
+            continue
+        country=entry.get("country")
+        if not isinstance(country,str) or not 1<=len(country)<=40 or not country.isprintable() or not country.strip():
+            continue
+        meta={"camera":True,"country":country.strip(),"badge":"CAM"}
+        for k,size in (("category",40),("provider",60)):
+            val=entry.get(k)
+            if isinstance(val,str) and 1<=len(val)<=size and val.isprintable() and val.strip():
+                meta[k]=val.strip()
+        hls=entry.get("hls")
+        page=entry.get("page")
+        video=entry.get("video")
+        try:
+            if isinstance(hls,str) and page is None and video is None:
+                p=checked_url(hls,media=True)
+                if not p.path.lower().endswith(".m3u8"):
+                    continue
+                meta["media_sources"]=source_list([{"type":"hls","url":hls}])
+            elif hls is None and isinstance(page,str) and isinstance(video,str) and ID.fullmatch(video) and youtube_ref(page)==("video",video):
+                meta.update(youtube_page=page,youtube_expected=("video",video),provider="YouTube")
+            else:
+                continue
+        except ValueError:
+            continue
+        seen.add(key)
+        result.append((key,name.strip(),None,meta))
+    return result

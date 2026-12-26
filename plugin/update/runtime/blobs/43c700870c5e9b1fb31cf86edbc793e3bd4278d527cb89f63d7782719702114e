@@ -1,0 +1,189 @@
+"""Exact station artwork from the user's installed picons and signed Warder originals."""
+from pathlib import Path
+from hashlib import sha256
+from threading import RLock
+import json,re,unicodedata,csv
+from .worldtv_vendor.verified_station import picon_refs as verified_refs
+from .worldtv_vendor.epg_map import PICON_REF
+from .worldtv_vendor.country_marks import COUNTRY_CODES,regional_mark,tv_country
+from .artwork import local_art
+DVB_DIRS=tuple(map(Path,('/usr/share/enigma2/picon','/usr/share/enigma2/XPicons/picon','/usr/share/enigma2/ZZPicons/picon','/picon','/media/hdd/picon','/media/hdd/XPicons/picon','/media/hdd/ZZPicons/picon','/media/usb/picon','/media/usb/XPicons/picon','/media/usb/ZZPicons/picon','/media/sdcard/picon','/media/mmc/picon','/data/picon')))
+ETC=Path('/etc/enigma2')
+LEGACY=Path('/etc/enigma2/warder-mediaportal/worldtv/picons')
+FLAGS=Path(__file__).parent/'worldtv_vendor'/'list-flags'
+PLAYER_FLAGS=FLAGS.parent/'infobar-flags'
+SEEDS=FLAGS.parent/'picon_seeds'
+_index_lock=RLock();_seed_index=None;_service_index={}
+
+def country_flag(country,player=False):
+    if not isinstance(country,str) or not country:return ''
+    region=regional_mark(country)
+    code=COUNTRY_CODES.get(tv_country(country))
+    name=region[0] if region else code.lower() if code else ''
+    path=(PLAYER_FLAGS if player else FLAGS)/(name+'.png')
+    if player and name and not path.is_file():path=FLAGS/(name+'.png')
+    return str(path) if name and path.is_file() else ''
+
+def mark(row):
+    country=row[3].get('country');region=regional_mark(country)
+    if region:return region[1]
+    return COUNTRY_CODES.get(tv_country(country)) or ('CAM' if row[3].get('camera') else 'TV')
+
+def _read(path,limit):
+    try:
+        with path.open('rb') as f:raw=f.read(limit+1)
+        return raw.decode('utf-8','replace') if len(raw)<=limit else ''
+    except OSError:return ''
+
+def directories(etc=ETC):
+    # Read only actual picon settings. No recursive filesystem scan or
+    # dependency/import of the PiconHub plugin on the receiver.
+    profiles={};registered=[]
+    for line in _read(Path(etc)/'settings',4*1024*1024).splitlines():
+        key,sep,value=line.partition('=')
+        if not sep:continue
+        matched=re.fullmatch(r'config\.plugins\.chocholousekpicons\.(\d+)\.(picon_folder|picon_folder_user)',key)
+        if matched:profiles.setdefault(matched[1],{})[matched[2]]=value.strip()
+        elif key in ('config.usage.picon_dir','config.usage.picon_path'):registered.append(value.strip())
+    for _,profile in sorted(profiles.items(),key=lambda x:int(x[0])):
+        path=profile.get('picon_folder','')
+        registered.append(profile.get('picon_folder_user','') if path=='user_defined' else path)
+    result=[]
+    for path in (*registered,*DVB_DIRS):
+        p=Path(path)
+        if p.is_absolute() and p!=Path('/') and '..' not in p.parts and p not in result:result.append(p)
+    return tuple(result)
+
+def _name(value):
+    # Exact station spelling after case, accent and separators only. No
+    # partial words, similarity matching or category-to-station guessing.
+    return ''.join(c for c in unicodedata.normalize('NFKD',str(value).casefold()) if c.isalnum())
+
+def _quality_name(value):
+    return _name(re.sub(r'(?:\s+|[-_])(?:HD|SD|UHD|4K)\s*$','',str(value),flags=re.I))
+
+def _reference(fields):
+    if len(fields)<5:return ''
+    try:
+        sid,namespace,tsid,onid=(int(x,16) for x in fields[:4])
+        typ=int(fields[4],10) if fields[4].isdigit() else int(fields[4],16)
+        # Native TV service types, not radio, markers, recordings or IPTV URLs.
+        if typ not in (1,17,22,25,27,31,32,33,34):return ''
+        result='1:0:%X:%X:%X:%X:%X:0:0:0:'%(typ,sid,tsid,onid,namespace)
+        return result if PICON_REF.fullmatch(result) else ''
+    except (ValueError,TypeError):return ''
+
+def _parse_lamedb(text):
+    if not text.startswith('eDVB services /'):return ()
+    rows=[]
+    if text.startswith('eDVB services /5/'):
+        for line in text.splitlines():
+            if not line.startswith('s:'):continue
+            ref,sep,desc=line[2:].partition(',')
+            if not sep:continue
+            try:name=next(csv.reader([desc]))[0]
+            except (csv.Error,StopIteration,IndexError):continue
+            r=_reference(ref.split(':'))
+            if r and name:rows.append((name,r))
+    else:
+        lines=text.splitlines()
+        try:i=lines.index('services')+1
+        except ValueError:return ()
+        while i<len(lines):
+            if lines[i]=='end':break
+            if i+2>=len(lines):break
+            ref=_reference(lines[i].split(':'));name=lines[i+1]
+            if ref and name:rows.append((name,ref))
+            i+=3
+    return tuple(rows)
+
+def service_index(etc=ETC):
+    paths=tuple(Path(etc)/n for n in ('lamedb','lamedb5'))
+    signature=[]
+    for p in paths:
+        try:st=p.stat();signature.append((str(p),st.st_mtime_ns,st.st_size))
+        except OSError:signature.append((str(p),0,0))
+    key=tuple(signature)
+    with _index_lock:
+        if key in _service_index:return _service_index[key]
+        full={};variants={}
+        for p in paths:
+            for name,ref in _parse_lamedb(_read(p,12*1024*1024)):
+                full.setdefault(_name(name),[]).append(ref)
+                variants.setdefault(_quality_name(name),[]).append(ref)
+        result=({k:tuple(dict.fromkeys(v)) for k,v in full.items()},{k:tuple(dict.fromkeys(v)) for k,v in variants.items()})
+        _service_index.clear();_service_index[key]=result
+        return result
+
+def _specific_name(name):
+    key=_name(name)
+    # A local exact logo filename is meaningful for distinctive channel
+    # names, but a bare number or a generic TV/radio label is not an identity.
+    return bool(len(key)>=4 and not re.fullmatch(r'(?:tv|channel|kanal|radio)?\d+|tv|television|news|sport|cinema|music|radio|live',key))
+
+def _seed(row):
+    global _seed_index
+    if _seed_index is None:
+        with _index_lock:
+            if _seed_index is None:
+                try:_seed_index=json.loads((SEEDS/'index.json').read_text(encoding='utf-8'))
+                except (OSError,ValueError,TypeError):_seed_index={}
+    key,name,url,m=row
+    item=_seed_index.get(key)
+    if not isinstance(item,dict) or item.get('country')!=m.get('country') or _name(item.get('name'))!=_name(name):return None
+    return item
+
+def _picon(path,stop,folder,directory):
+    # Existing regular files remain the first path. PiconHub and Enigma
+    # installations also use symlink aliases for same-reference images.
+    value=local_art(path,stop,directory)
+    if value or stop.is_set():return value
+    try:
+        if path.is_symlink():
+            resolved=path.resolve(strict=True);root=folder.resolve(strict=True)
+            resolved.relative_to(root)
+            if resolved.is_file() and resolved.suffix.lower()=='.png':return local_art(resolved,stop,directory)
+    except (OSError,ValueError,RuntimeError):pass
+    return ''
+
+def find(row,stop,mapping=None,dvb_dirs=None,legacy=LEGACY,directory=None,player=False,flag_fallback=True,config_root=ETC):
+    key,name,url,m=row
+    if not m.get('camera'):
+        folders=directories(config_root) if dvb_dirs is None else tuple(map(Path,dvb_dirs))
+        direct=legacy/(sha256(key.encode()).hexdigest()+'.png')
+        path=_picon(direct,stop,legacy,directory)
+        if path:return path
+        mapped=()
+        entry=(mapping or {}).get(m.get('country'))
+        if entry and len(entry)>2:mapped=entry[2].get(key,())
+        seed=_seed(row)
+        refs=tuple(mapped)+verified_refs(row)+tuple(seed.get('refs',())) if seed else tuple(mapped)+verified_refs(row)
+        def lookup(refs):
+            for ref in dict.fromkeys(refs):
+                if stop.is_set():break
+                if not isinstance(ref,str) or not PICON_REF.fullmatch(ref):continue
+                basename=ref.rstrip(':').replace(':','_')+'.png'
+                for folder in folders:
+                    path=_picon(folder/basename,stop,folder,directory)
+                    if path:return path
+            return ''
+        path=lookup(refs)
+        if path:return path
+        if _specific_name(name) and not stop.is_set():
+            full,variants=service_index(config_root)
+            # Exact native channel names first, quality-only suffix alternative.
+            exact=full.get(_name(name),())
+            path=lookup(exact or variants.get(_quality_name(name),()))
+            if path:return path
+            for folder in folders:
+                for alias in dict.fromkeys((_name(name),_quality_name(name))):
+                    if alias:
+                        path=_picon(folder/(alias+'.png'),stop,folder,directory)
+                        if path:return path
+        if seed and not stop.is_set():
+            digest=seed.get('sha256','')
+            if re.fullmatch(r'[a-f0-9]{64}',digest):
+                path=local_art(SEEDS/(digest+'.png'),stop,directory)
+                if path:return path
+    if stop.is_set() or not flag_fallback:return ''
+    return country_flag(m.get('country'),player=player)

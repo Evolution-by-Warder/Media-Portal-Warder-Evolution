@@ -1,0 +1,55 @@
+"""Receiver-thread JPEG display. One bounded decode, newest frame wins, no flicker."""
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from time import monotonic
+from .worldtv_vendor.mjpeg import jpeg_dimensions
+
+class CameraSurface:
+    def __init__(self,widget,feed,decoder_factory,clock=monotonic):
+        self.widget=widget;self.feed=feed;self.factory=decoder_factory;self.clock=clock
+        self.tmp=TemporaryDirectory(prefix='warder-camera-');self.path=Path(self.tmp.name)/'frame.jpg'
+        self.decoder=None;self.connection=None;self.signal=None;self.callback=None;self.closed=False;self.serial=0
+        self.dimensions=None;self.last_display=None;self.busy_since=None;self.error=False
+        widget.hide()
+    def _disconnect(self):
+        if self.connection is not None:
+            try:self.connection.disconnect()
+            except Exception:pass
+        elif self.signal is not None and self.callback in self.signal:self.signal.remove(self.callback)
+        self.decoder=self.connection=self.signal=self.callback=None;self.busy_since=None
+    def poll(self):
+        if self.closed:return
+        if self.busy_since is not None:
+            if self.clock()-self.busy_since>5:self.error=True;self._disconnect()
+            return
+        serial,frame,failed=self.feed.poll()
+        if failed:self.error=True;return
+        if frame is None or serial==self.serial:return
+        if not self.widget.instance:return
+        self.serial=serial
+        try:
+            dims=jpeg_dimensions(frame.jpeg)
+            if dims!=frame.dimensions:raise ValueError('Invalid frame dimensions')
+            self.path.write_bytes(frame.jpeg)
+            decoder=self.decoder=self.factory();self.busy_since=self.clock()
+            def complete(*args):
+                if self.closed or decoder is not self.decoder:return
+                try:
+                    data=decoder.getData()
+                    if data is None:raise ValueError('JPEG decoder returned no image')
+                    self.widget.instance.setPixmap(data);self.widget.show();self.dimensions=dims;self.last_display=self.clock()
+                except Exception:self.error=True
+                finally:self._disconnect()
+            self.callback=complete
+            if hasattr(decoder.PictureData,'get'):
+                self.signal=decoder.PictureData.get();self.signal.append(complete)
+            else:self.connection=decoder.PictureData.connect(complete)
+            w,h=self.widget.getSize()
+            decoder.setPara((w,h,1,1,False,1,'#00000000'))
+            if decoder.startDecode(str(self.path))!=0:raise ValueError('JPEG decode refused')
+        except Exception:self.error=True;self._disconnect()
+    def close(self):
+        if self.closed:return
+        self.closed=True;self._disconnect()
+        try:self.widget.hide()
+        finally:self.tmp.cleanup()

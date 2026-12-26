@@ -1,0 +1,45 @@
+"""IPTV engine choices; retain the original per-account Warder semantics.
+
+This module only describes local playback capabilities. It never opens a
+network stream, changes system settings, or installs a component.
+"""
+from importlib import import_module
+from pathlib import Path
+from shutil import which
+
+LABELS={4097:'4097 – Systémový prehrávač',5001:'5001 – gstplayer',5002:'5002 – exteplayer3'}
+
+def available_players():
+    result={4097:LABELS[4097]}
+    module=None
+    for name in ('Plugins.SystemPlugins.ServiceApp.serviceapp_client','Plugins.SystemPlugins.serviceapp.serviceapp_client','serviceapp_client'):
+        try:
+            module=import_module(name);break
+        except (ImportError,OSError,RuntimeError):continue
+    for code,attr,binaries in ((5001,'ID_SERVICEGSTPLAYER',('gstplayer','gstplayer_gst-1.0')),(5002,'ID_SERVICEEXTEPLAYER3',('exteplayer3',))):
+        if not any(which(b) for b in binaries):continue
+        registered=False
+        if module is not None:
+            try:registered=int(getattr(module,attr))==code
+            except (TypeError,ValueError,AttributeError):pass
+        if not registered:
+            # Small compatibility extension for images not shipping the
+            # old serviceapp_client Python shim, without opening a service.
+            try:
+                from enigma import eServiceCenter,eServiceReference
+                center=eServiceCenter.getInstance()
+                registered=center is not None and center.info(eServiceReference(code,0,'http://127.0.0.1/')) is not None
+            except (ImportError,OSError,RuntimeError,AttributeError,TypeError):pass
+        if registered:result[code]=LABELS[code]
+    return result
+
+def effective_player(account,kind):
+    code=account.player_live if kind=='live' else account.player_vod
+    return code if code in available_players() else 4097
+
+def player_label(code,choices):
+    return LABELS.get(code,LABELS[4097])+(' (nedostupný)' if code not in choices else '')
+
+def next_player(code,choices):
+    vals=tuple(choices)
+    return vals[(vals.index(code)+1)%len(vals)] if code in vals else 4097

@@ -1,0 +1,68 @@
+"""Camera-only data channel. Never changes the TV manifest generation."""
+import json
+from urllib.request import HTTPRedirectHandler, build_opener
+
+from .countries import bounded, decode_row
+from .preview_hls import checked_url
+
+URL = "https://raw.githubusercontent.com/Evolution-by-Warder/Warder-Live-TV-Data/main/camera-catalog.json"
+MAX_BYTES = 768 * 1024
+MAX_ROWS = 2200
+CAM_FIELDS = {"camera","country","category","badge","provider","camera_page","media_sources","youtube_page","youtube_expected"}
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+def decode(raw):
+    if not isinstance(raw,bytes) or not raw or len(raw)>MAX_BYTES:
+        raise ValueError("Invalid camera catalogue size")
+    document=json.loads(raw)
+    if not isinstance(document,dict) or set(document)!={"schema","rows"} or type(document["schema"]) is not int or document["schema"]!=1:
+        raise ValueError("Invalid camera catalogue schema")
+    rows=document["rows"]
+    if not isinstance(rows,list) or len(rows)>MAX_ROWS:
+        raise ValueError("Invalid number of camera rows")
+    result=[]; ids=set()
+    for entry in rows:
+        if not isinstance(entry,list) or len(entry)!=4 or not isinstance(entry[3],dict):
+            raise ValueError("Invalid camera row")
+        key,name,url,m=entry
+        country=m.get("country")
+        if (not isinstance(key,str) or not key.startswith(("cam:warder:","cam:feed:"))
+            or key in ids or not isinstance(country,str) or not country.strip()
+            or m.get("camera") is not True or set(m)-CAM_FIELDS):
+            raise ValueError("Non-camera data or duplicate in camera catalogue")
+        if sum((url is not None, "camera_page" in m, "media_sources" in m, "youtube_page" in m))!=1:
+            raise ValueError("Camera must declare exactly one supported route")
+        if url is not None:
+            checked_url(url)
+        if "media_sources" in m and (not isinstance(m["media_sources"],list) or not m["media_sources"]):
+            raise ValueError("Camera route missing")
+        ids.add(key);result.append(decode_row(entry,country))
+    return result
+
+def cached(path):
+    try:
+        return decode(bounded(path,MAX_BYTES) or b"")
+    except (OSError,ValueError,TypeError,RecursionError):
+        return []
+
+def download():
+    with build_opener(NoRedirect()).open(URL,timeout=4) as response:
+        return response.read(MAX_BYTES+1)
+
+def refresh(path, *, fetch=download):
+    """Keep the last valid payload when the sidecar is missing or can't be fetched."""
+    try:
+        raw=fetch()
+        if raw==bounded(path,MAX_BYTES):
+            # Unchanged bytes can only be reused if this cache still decodes.
+            decode(raw)
+            return False
+        decode(raw)
+        from .catalogue import _atomic_write
+        _atomic_write(path,raw)
+        return True
+    except (OSError,ValueError,TypeError,RecursionError):
+        return False

@@ -1,0 +1,63 @@
+"""One exact-song lyric request and native Warder text view; no GUI work on worker."""
+from .portal_locale import tr as _portal_tr,key_hint
+from threading import Event,Thread,Lock
+from pathlib import Path
+from html import escape
+from .radio_text_view import NativeText,native_lines
+class LyricsRequest:
+    def __init__(self,session,track):
+        self.session=session;self.track=track;self.stop=Event();self.lock=Lock();self.ready=False;self.lines=();self.failed=False;self.reason=''
+        valid=session.current(track)
+        def run():
+            lines=();failed=False;reason=''
+            try:
+                if valid and not self.stop.is_set():lines=tuple(session.lyrics_lookup(track.artist,track.title))[:252]
+            except Exception as exc:
+                from .radio_parity.runtime.song_details import LyricsLookupError
+                failed=True;reason=exc.reason if isinstance(exc,LyricsLookupError) else 'chyba spracovania'
+            with self.lock:
+                if not self.stop.is_set():self.lines=lines;self.ready=True;self.failed=failed;self.reason=reason
+        Thread(target=run,daemon=True,name='warder-radio-lyrics').start()
+    def poll(self):
+        if self.stop.is_set():return 'changed',()
+        with self.lock:return ('error' if self.failed else 'ready',self.lines) if self.ready else ('loading',())
+    def close(self):
+        with self.lock:self.stop.set();self.lines=()
+
+def lyrics_skin(width,height):
+    scale=min(width/1920,height/1080,1.0);n=lambda v:round(v*scale)
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    out=['<screen name="WarderRadioLyrics" position="center,center" size="%d,%d" flags="wfNoBorder" backgroundColor="#000000">'%(n(1920),n(1080))]
+    def box(x,y,w,h,c):out.append('<eLabel %s backgroundColor="%s" zPosition="0" />'%(g(x,y,w,h),c))
+    def label(name,x,y,w,h,sz,c,static=False):out.append('<%s %s="%s" %s font="Regular;%d" foregroundColor="%s" transparent="1" valign="center" zPosition="2" />'%('eLabel' if static else 'widget','text' if static else 'name',name,g(x,y,w,h),n(sz),c))
+    header=Path(__file__).parent/'ui'/('warder-portal-header-%s.png'%('fhd' if n(1920)>=1600 else 'hd'))
+    out.append('<ePixmap pixmap="%s" %s zPosition="0" scale="1" />'%(escape(str(header),quote=True),g(0,0,1920,152)))
+    label('Radio · Text skladby',48,158,1000,34,26,'#d9d9d9',True)
+    texture=Path(__file__).parent/'ui'/('glass-panel-1824-%s.png'%('fhd' if n(1920)>=1600 else 'hd'))
+    out.append('<ePixmap pixmap="%s" %s zPosition="0" alphatest="blend" scale="1" />'%(escape(str(texture),quote=True),g(48,202,1824,754)))
+    label('title',72,208,1756,52,31,'#f3f3f3')
+    out.append(native_lines(g,n,x=76,y=288,w=1768,step=35,font=26))
+    label('status',76,910,1768,38,23,'#c9c9c9');box(48,978,1824,2,'#b89b56');box(48,1014,427,4,'#f1767a');label('EXIT / TEXT: Späť',56,1025,700,42,25,'#f1767a',True);label('↑ ↓ Posúvanie',1110,1025,700,42,25,'#d9d9d9',True)
+    return ''.join(out)+'</screen>'
+
+def open_lyrics(session,request):
+    from Screens.Screen import Screen
+    from Components.ActionMap import ActionMap
+    from Components.Label import Label
+    from enigma import eTimer,getDesktop
+    class LyricsScreen(Screen):
+        def __init__(self,session):
+            d=getDesktop(0).size();self.skin=lyrics_skin(d.width(),d.height());Screen.__init__(self,session)
+            self['title']=Label((request.track.artist+' · '+request.track.title)[:160]);self.body=NativeText(self);self.body.set_lines((_portal_tr('Načítavam text skladby…'),));self['status']=Label(_portal_tr('Načítavam…'))
+            self['actions']=ActionMap(['OkCancelActions','DirectionActions','InfobarTeletextActions','NavigationActions','ColorActions'],{'ok':self.close,'cancel':self.close,'startTeletext':self.close,'red':self.close,'up':lambda:self.body.step(-1),'down':lambda:self.body.step(1),'pageUp':lambda:self.body.page(-1),'pageDown':lambda:self.body.page(1)},-1)
+            self.previous=None;self.timer=eTimer();self.timer.callback.append(self.tick);self.timer.start(250,False);self.onClose.append(self.stop)
+        def tick(self):
+            state,lines=request.poll()
+            if state==self.previous:return
+            self.previous=state
+            if state=='changed':self.body.set_lines((_portal_tr('Požiadavka bola ukončená.'),));self['status'].setText(key_hint('EXIT • Späť'))
+            elif state=='error':self.body.set_lines((_portal_tr('Text sa nepodarilo načítať zo zdroja.'), 'LRCLIB: '+request.reason));self['status'].setText(key_hint('EXIT • Späť'))
+            elif state=='ready':self.body.set_lines(lines or (_portal_tr('Zdroj neposkytuje text tejto skladby.'),));self['status'].setText(key_hint('EXIT • Späť • ↑ ↓ Posúvanie'))
+        def stop(self):self.timer.stop();request.close()
+    try:session.open(LyricsScreen)
+    except BaseException:request.close();raise

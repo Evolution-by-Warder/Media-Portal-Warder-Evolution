@@ -1,0 +1,317 @@
+"""One loopback HLS bridge per public playback requiring a server-issued session."""
+from collections import OrderedDict
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import http.client
+import re
+import secrets
+import ssl
+from threading import BoundedSemaphore, Event, Lock, Thread
+from time import monotonic
+from urllib.request import Request
+from urllib.parse import urlsplit
+
+from .preview_hls import PublicHTTPS, checked_url, lines_for, public_addresses, resolve
+
+MANIFEST_LIMIT = 256 * 1024
+MEDIA_LIMIT = 12 * 1024 * 1024
+HTTP_ERRORS = (OSError, ValueError, http.client.HTTPException)
+REDIRECTS = {301, 302, 303, 307, 308}
+URI_TAGS = {
+    "#EXT-X-MAP": "media", "#EXT-X-MEDIA": "playlist", "#EXT-X-I-FRAME-STREAM-INF": "playlist",
+}
+LOW_LATENCY_TAGS = {"#EXT-X-SERVER-CONTROL", "#EXT-X-PART", "#EXT-X-PART-INF",
+                    "#EXT-X-PRELOAD-HINT", "#EXT-X-RENDITION-REPORT"}
+
+def complete_segments(lines):
+    """Offer ordinary HLS to the receiver, not an LL-HLS API it cannot drive."""
+    tags = {line.partition(":")[0] for line in lines}
+    if not tags.intersection(LOW_LATENCY_TAGS):
+        return lines
+    if "#EXT-X-SKIP" in tags or "#EXTINF" not in tags:
+        raise ValueError("LL-HLS has no complete independent window")
+    return [line for line in lines if line.partition(":")[0] not in LOW_LATENCY_TAGS]
+
+URI_ATTRIBUTE = re.compile(r'(?:^|,)URI="([^"]*)"')
+RANGE = re.compile(r"bytes=[0-9]{1,14}-[0-9]{0,14}")
+
+class StreamError(OSError):
+    def __init__(self, status):
+        super().__init__("HLS HTTP %d" % status)
+        self.status = status
+
+class HeaderResponse:
+    def __init__(self, headers):
+        self.headers = headers
+
+    def info(self):
+        return self.headers
+
+class SessionFetch:
+    """Pinned public DNS + verified TLS. Never share cookies between origins or screens."""
+    def __init__(self, entry):
+        p = checked_url(entry, media=True)
+        self.origin = (p.hostname, p.port or 443)
+        self.context = ssl.create_default_context()
+        self.addresses = public_addresses(self.origin[0], port=self.origin[1])
+        self.jar = CookieJar(DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrict,
+                                                strict_domain=True))
+        self.lock = Lock()
+        self.session_seen = False
+
+    def checked(self, url):
+        p = checked_url(url, media=True)
+        if (p.hostname, p.port or 443) != self.origin:
+            raise ValueError("HLS session origin changed")
+        return p
+
+    def fetch(self, url, limit, stop, byte_range=None):
+        deadline = monotonic() + 10
+        if byte_range is not None and not RANGE.fullmatch(byte_range):
+            raise ValueError("invalid range")
+        for _ in range(4):
+            if stop.is_set() or monotonic() >= deadline:
+                raise InterruptedError()
+            p = self.checked(url)
+            req = Request(url, headers={"User-Agent": "Warder-Live-TV", "Connection": "close",
+                                        "Accept-Encoding": "identity", "Cache-Control": "no-cache"})
+            if byte_range is not None:
+                req.add_header("Range", byte_range)
+            with self.lock:
+                self.jar.add_cookie_header(req)
+            conn = PublicHTTPS(p.hostname, self.addresses, self.context, self.origin[1])
+            try:
+                conn.request("GET", req.selector or "/", headers=dict(req.header_items()))
+                with conn.getresponse() as res:
+                    with self.lock:
+                        self.jar.extract_cookies(HeaderResponse(res.headers), req)
+                        if len(self.jar) > 24:
+                            raise ValueError("too many stream cookies")
+                        self.session_seen |= bool(len(self.jar))
+                    if res.status in REDIRECTS:
+                        location = res.getheader("Location")
+                        if not location:
+                            raise ValueError("missing HLS redirect")
+                        url = resolve(url, location)
+                        continue
+                    if res.status not in ((200, 206) if byte_range else (200,)):
+                        raise StreamError(res.status)
+                    length = res.getheader("Content-Length")
+                    if length is not None and (not length.isdecimal() or int(length) > limit):
+                        raise ValueError("HLS object too large")
+                    data = bytearray()
+                    while not stop.is_set() and monotonic() < deadline:
+                        part = res.read1(min(65536, limit + 1 - len(data)))
+                        if not part:
+                            if length is not None and len(data) != int(length):
+                                raise ValueError("incomplete HLS object")
+                            return url, bytes(data), res.status, res.getheader("Content-Range")
+                        data.extend(part)
+                        if len(data) > limit:
+                            raise ValueError("HLS object too large")
+                    raise InterruptedError()
+            finally:
+                conn.close()
+        raise ValueError("too many HLS redirects")
+
+    def __call__(self, url, limit, stop):
+        return self.fetch(url, limit, stop)[:2]
+
+class SessionHLS:
+    """Serve only paths discovered in this stream, never arbitrary client-supplied URLs."""
+    def __init__(self, entry, fetch):
+        self.fetch = fetch
+        self.stop = Event()
+        self.lock = Lock()
+        self.token = "/" + secrets.token_urlsafe(24) + "/"
+        self.routes = OrderedDict()
+        self.reverse = {}
+        self.initial = None
+        self.entry = entry
+        self.limit = BoundedSemaphore(4)
+
+    def path(self, url, kind):
+        self.fetch.checked(url)
+        if "{$" in url:
+            raise ValueError("unresolved HLS variable")
+        key = (url, kind)
+        with self.lock:
+            if key not in self.reverse:
+                suffix = urlsplit(url).path.rsplit(".", 1)[-1].lower()
+                extension = (".m3u8" if kind == "playlist" else
+                             "."+suffix if suffix in {"ts","mp4","m4s","aac","vtt","webvtt"} else ".bin")
+                ident = secrets.token_urlsafe(15) + extension
+                if len(self.routes) >= 1024:
+                    old, obj = self.routes.popitem(last=False)
+                    if old == self.initial:
+                        self.routes[old] = obj
+                        old, obj = self.routes.popitem(last=False)
+                    self.reverse.pop(obj, None)
+                self.routes[ident] = key
+                self.reverse[key] = ident
+            ident = self.reverse[key]
+            self.routes.move_to_end(ident)
+        return ident
+
+    def rewrite(self, effective, data):
+        lines = complete_segments(lines_for(data))
+        if len(lines) > 2048:
+            raise ValueError("HLS playlist too long")
+        master = any(line.startswith("#EXT-X-STREAM-INF:") for line in lines)
+        result = []
+        for line in lines:
+            if not line.startswith("#"):
+                line = self.token + self.path(resolve(effective, line), "playlist" if master else "media")
+            elif line.startswith("#EXT-X-"):
+                tag, sep, attrs = line.partition(":")
+                # No encrypted streams, arbitrary variables or steering APIs on this route.
+                if (tag in {"#EXT-X-DEFINE", "#EXT-X-CONTENT-STEERING", "#EXT-X-SESSION-KEY",
+                            "#EXT-X-SESSION-DATA", "#EXT-X-SKIP"} or
+                        tag == "#EXT-X-KEY" and attrs != "METHOD=NONE"):
+                    raise ValueError("unsupported session HLS feature")
+                if tag in URI_TAGS:
+                    match = URI_ATTRIBUTE.search(attrs)
+                    if match:
+                        rel = self.path(resolve(effective, match[1]), URI_TAGS[tag])
+                        attrs = attrs[:match.start(1)] + self.token + rel + attrs[match.end(1):]
+                        line = tag + sep + attrs
+                    elif tag not in ("#EXT-X-MEDIA",):
+                        raise ValueError("missing HLS URI")
+                elif re.search(r'(?:^|,)[A-Z-]*URI=', attrs):
+                    raise ValueError("unknown HLS URI")
+            result.append(line)
+        return ("\n".join(result) + "\n").encode("utf-8")
+
+    def start(self, effective, raw):
+        self.initial = self.path(self.entry, "playlist")
+        first = self.rewrite(effective, raw)
+        prepared = [first]
+        bridge = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def setup(self):
+                self.request.settimeout(4)
+                super().setup()
+
+            def do_GET(self):
+                expected = "127.0.0.1:%d" % self.server.server_port
+                if self.headers.get("Host") != expected or not self.path.startswith(bridge.token):
+                    self.send_error(404)
+                    return
+                ident = self.path[len(bridge.token):]
+                with bridge.lock:
+                    route = bridge.routes.get(ident)
+                    first_response = prepared.pop() if route and ident == bridge.initial and prepared else None
+                if route is None or bridge.stop.is_set():
+                    self.send_error(404)
+                    return
+                if not bridge.limit.acquire(blocking=False):
+                    self.send_error(503)
+                    return
+                try:
+                    self.serve_route(*route, first_response)
+                except StreamError as exc:
+                    self.send_error(exc.status if exc.status in (401, 403, 404, 410) else 502)
+                except HTTP_ERRORS:
+                    self.send_error(502)
+                finally:
+                    bridge.limit.release()
+
+            def serve_route(self, url, kind, first_response):
+                content_range = None
+                status = 200
+                if kind == "playlist":
+                    if first_response is None:
+                        effective, raw = bridge.fetch(url, MANIFEST_LIMIT, bridge.stop)
+                        payload = bridge.rewrite(effective, raw)
+                    else:
+                        payload = first_response
+                    mime = "application/vnd.apple.mpegurl"
+                else:
+                    _, payload, status, content_range = bridge.fetch.fetch(
+                        url, MEDIA_LIMIT, bridge.stop, self.headers.get("Range"))
+                    mime = {"ts":"video/mp2t","mp4":"video/mp4","m4s":"video/iso.segment",
+                            "aac":"audio/aac","vtt":"text/vtt","webvtt":"text/vtt"}.get(
+                                urlsplit(url).path.rsplit(".",1)[-1].lower(),"application/octet-stream")
+                self.send_response(status)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                if status == 206 and content_range and re.fullmatch(r"bytes \d+-\d+/\d+", content_range):
+                    self.send_header("Content-Range", content_range)
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *_):
+                pass
+
+        # Do not let a local client generate unbounded request threads.
+        class Server(ThreadingHTTPServer):
+            slots = BoundedSemaphore(8)
+
+            def process_request(self, request, address):
+                if not self.slots.acquire(blocking=False):
+                    self.shutdown_request(request)
+                    return
+                try:
+                    super().process_request(request, address)
+                except Exception:
+                    self.slots.release()
+                    raise
+
+            def process_request_thread(self, request, address):
+                try:
+                    super().process_request_thread(request, address)
+                finally:
+                    self.slots.release()
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_port + self.token + self.initial
+        Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        return self
+
+    def close(self):
+        self.stop.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+def session_manifest(url, stop):
+    """Probe a public manifest; direct playback remains default without accepted cookies."""
+    try:
+        fetch = SessionFetch(url)
+        effective, raw = fetch(url, MANIFEST_LIMIT, stop)
+        if fetch.session_seen:
+            lines_for(raw)
+            return fetch, effective, raw
+    except HTTP_ERRORS:
+        pass
+    return None
+
+# Direct, explicitly opted-in TV only. Never reinterpret another resolver's
+# URL, rewrite an origin, or attach account credentials.
+TV_SESSION_FLAG = "tv_hls_session"
+_TV_SESSION_CONFLICTS = frozenset({
+    "camera", "partner_source", "partner_alternates", "web_page", "stvr_id", "ct_id", "youtube_page",
+    "youtube_expected", "media_sources", "player_route",
+})
+
+def check_tv_session_row(key, url, meta):
+    if TV_SESSION_FLAG not in meta:
+        return False
+    if (meta[TV_SESSION_FLAG] is not True or _TV_SESSION_CONFLICTS.intersection(meta)
+            or key.startswith(("v:", "cam:", "ct:", "stvr:", "youtube:", "web:"))):
+        raise ValueError("TV HLS session requires a direct TV station")
+    address = checked_url(url)
+    if not address.path.lower().endswith(".m3u8") or address.query:
+        raise ValueError("TV HLS session requires a public manifest without supplied credentials")
+    return True
+
+
+def tv_session_manifest(url, stop):
+    """Initialize a station-owned session without retrying permission failures."""
+    if stop.is_set():
+        raise InterruptedError()
+    fetch = SessionFetch(url)
+    effective, raw = fetch(url, MANIFEST_LIMIT, stop)
+    lines_for(raw)
+    return fetch, effective, raw

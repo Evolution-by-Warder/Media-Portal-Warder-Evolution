@@ -1,0 +1,108 @@
+"""Per-receiver manual source choices and optional catalogue defaults."""
+from collections import OrderedDict
+import json
+from pathlib import Path
+import re
+from threading import RLock
+
+MAX_LOCAL=128
+MAX_SIZE=48*1024
+MAX_PUBLISHED=1000
+HOME=Path("/etc/enigma2/warder-livetv")
+STATION=re.compile(r"[a-z0-9][a-z0-9_.:-]{0,119}\Z")
+SOURCE=re.compile(r"[0-9]{1,14}\Z")
+OFFICIAL="https://raw.githubusercontent.com/Evolution-by-Warder/Warder-Live-TV-Data/main/catalog.json"
+
+def _country(value):
+    return isinstance(value,str) and 1<=len(value)<=40 and value.isprintable()
+
+def _station(value):
+    return isinstance(value,str) and STATION.fullmatch(value) is not None
+
+def _source(value):
+    return isinstance(value,str) and SOURCE.fullmatch(value) is not None
+
+def _rows(document, cap):
+    if (not isinstance(document,dict) or set(document)!={"schema","rows"}
+            or type(document["schema"]) is not int or document["schema"]!=1):
+        return ()
+    rows=document["rows"]
+    return rows if isinstance(rows,list) and len(rows)<=cap else ()
+
+def catalogue_preferences(document):
+    result={}
+    for fields in _rows(document,MAX_PUBLISHED):
+        if not isinstance(fields,list) or len(fields)!=4:
+            continue
+        country,key,primary,chosen=fields
+        if not (_country(country) and _station(key) and _source(primary) and _source(chosen)):
+            continue
+        identity=(country,key,primary)
+        if identity in result:
+            return {}
+        result[identity]=chosen
+    return result
+
+def apply_preference(row, preferences):
+    key, name, url, meta=row
+    if not preferences or url is not None or meta.get("camera"):
+        return row
+    from .partner_stations import station_sources
+    preferred=preferences.get((meta.get("country"),key,meta.get("partner_source")))
+    if preferred is None or preferred not in station_sources(row):
+        return row
+    return key,name,url,dict(meta,partner_preferred=preferred)
+
+class SourceMemory:
+    def __init__(self,path):
+        self.path=path
+        self.chosen=None
+        self.lock=RLock()
+
+    def _loaded(self):
+        if self.chosen is None:
+            rows=()
+            try:
+                with self.path.open("rb") as f:
+                    data=f.read(MAX_SIZE+1)
+                if len(data)<=MAX_SIZE:
+                    rows=_rows(json.loads(data),MAX_LOCAL)
+            except (OSError,ValueError,TypeError):
+                pass
+            self.chosen=OrderedDict()
+            for fields in rows:
+                if isinstance(fields,list) and len(fields)==3:
+                    station,country,source=fields
+                    if _station(station) and _country(country) and _source(source):
+                        self.chosen[station,country]=source
+        return self.chosen
+
+    def choice(self,key,members):
+        with self.lock:
+            value=self._loaded().get(key)
+        return value if value in members else None
+
+    def remember(self,key,members,member):
+        station,country=key
+        if not (_station(station) and _country(country) and _source(member)
+                and len(members)>1 and member in members):
+            return
+        with self.lock:
+            records=self._loaded()
+            if records.get(key)==member:
+                return
+            records[key]=member
+            records.move_to_end(key)
+            while len(records)>MAX_LOCAL:
+                records.popitem(last=False)
+            try:
+                from .catalogue import _atomic_write
+                data=json.dumps({"schema":1,"rows":[[a,b,i] for (a,b),i in records.items()]},
+                                ensure_ascii=False,separators=(",",":")).encode()
+                if len(data)<=MAX_SIZE:
+                    _atomic_write(self.path,data)
+            except OSError:
+                # The current session can remember even with read-only storage.
+                pass
+
+LOCAL_CHOICES=SourceMemory(HOME/"source-preferences.json")

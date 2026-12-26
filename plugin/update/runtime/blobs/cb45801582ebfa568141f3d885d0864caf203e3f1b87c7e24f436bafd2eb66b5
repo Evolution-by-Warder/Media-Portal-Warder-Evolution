@@ -1,0 +1,20 @@
+"""Stable catalogue mapping for the TA3 broadcaster."""
+PAGE = "https://www.ta3.com/live"
+ID = "web:ta3"
+
+def is_ta3(row):
+    return bool(row and row[0] == ID and row[3].get("web_page") == PAGE)
+
+def site_rows(entries, seen):
+    if not isinstance(entries, list) or len(entries) > 1:
+        raise ValueError("Invalid web catalogue")
+    rows = []
+    for item in entries:
+        if (not isinstance(item, dict) or set(item) != {"id", "name", "source_page"}
+                or item.get("id") != ID or item.get("name") != "TA3"
+                or item.get("source_page") != PAGE or ID in seen):
+            raise ValueError("Unsupported web station")
+        seen.add(ID)
+        rows.append((ID, "TA3", None, {"web_page":PAGE, "provider":"TA3", "country":"Slovensko",
+            "language":"Slovenčina", "language_code":"SK", "category":"Správy", "badge":"TA3"}))
+    return rows

@@ -1,0 +1,141 @@
+"""Small bounded reader for the public Keelung road-camera trial."""
+from email.message import Message
+import re
+import ssl
+from time import monotonic
+from .preview_hls import checked_url, public_addresses, PublicHTTPS
+
+HOST = "cctv.klcg.gov.tw"
+TRIAL = "https://" + HOST + "/5dc09fe8"
+MAX_FRAME = 512 * 1024
+MAX_HEADER = 8192
+
+def camera_url(url):
+    p = checked_url(url)
+    if p.hostname != HOST or p.query or not re.fullmatch(r"/[0-9a-f]{8}",p.path):
+        raise ValueError("Unsupported MJPEG camera address")
+    return p
+
+def jpeg_dimensions(raw):
+    if not 10 <= len(raw) <= MAX_FRAME or not raw.startswith(b"\xff\xd8") or not raw.endswith(b"\xff\xd9"):
+        raise ValueError("Invalid JPEG frame")
+    i=2
+    while i < min(len(raw)-8, 65536):
+        if raw[i]!=255:
+            break
+        m=raw[i+1];i+=2
+        if m==255:
+            i-=1
+            continue
+        if m in (0,0xDA,0xD9) or i+2>len(raw):
+            break
+        n=int.from_bytes(raw[i:i+2],"big")
+        if n<2 or i+n>len(raw):
+            break
+        if m in (0xC0,0xC1,0xC2) and n>=8:
+            h=int.from_bytes(raw[i+3:i+5],"big")
+            w=int.from_bytes(raw[i+5:i+7],"big")
+            if 1<=w<=1920 and 1<=h<=1080:
+                return w,h
+            raise ValueError("JPEG dimensions too large")
+        i+=n
+    raise ValueError("JPEG dimensions unavailable")
+
+def content_header(value):
+    m=Message()
+    m["Content-Type"]=value or "application/octet-stream"
+    return m
+
+def stream_parts(res,stop):
+    m=content_header(res.getheader("Content-Type"))
+    kind=m.get_content_type()
+    if kind=="image/jpeg":
+        data=bytearray()
+        deadline=monotonic()+8
+        while not stop.is_set() and monotonic()<deadline:
+            chunk=res.read1(min(16384,MAX_FRAME+1-len(data)))
+            if not chunk:
+                raw=bytes(data)
+                yield (raw,jpeg_dimensions(raw))
+                return
+            data.extend(chunk)
+            if len(data)>MAX_FRAME:break
+        raise ValueError("JPEG snapshot exceeds limits")
+    if kind!="multipart/x-mixed-replace":raise ValueError("Not an MJPEG stream")
+    token=m.get_param("boundary")
+    if not isinstance(token,str) or not re.fullmatch(r"[a-zA-Z0-9'()+_,./:=? -]{1,70}",token):
+        raise ValueError("Invalid MJPEG frame boundary")
+    boundary=b"--"+token.encode("ascii").removeprefix(b"--")
+    buf=bytearray()
+    last=monotonic()
+    stage=0
+    while not stop.is_set() and monotonic()-last<10:
+        chunk=res.read1(16384)
+        if not chunk:
+            return
+        buf.extend(chunk)
+        while True:
+            if stage==0:
+                pos=buf.find(boundary)
+                if pos<0:
+                    if len(buf)>MAX_HEADER:raise ValueError("Missing frame boundary")
+                    break
+                del buf[:pos+len(boundary)]
+                stage=1
+            if stage==1:
+                if len(buf)<2:break
+                if buf.startswith(b"--"):return
+                if buf.startswith(b"\r\n"):del buf[:2]
+                elif buf.startswith(b"\n"):del buf[:1]
+                else:raise ValueError("Invalid frame boundary ending")
+                stage=2
+            if stage==2:
+                sep=b"\r\n\r\n"
+                pos=buf.find(sep)
+                if pos<0:
+                    sep=b"\n\n";pos=buf.find(sep)
+                if pos<0:
+                    if len(buf)>MAX_HEADER:raise ValueError("Frame header too large")
+                    break
+                if pos>MAX_HEADER:raise ValueError("Frame header too large")
+                del buf[:pos+len(sep)]
+                stage=3
+            if stage==3:
+                pos=buf.find(b"\n"+boundary)
+                if pos<0:
+                    if len(buf)>MAX_FRAME+len(boundary)+4:raise ValueError("Frame too large")
+                    break
+                raw=bytes(buf[:pos]).removesuffix(b"\r")
+                del buf[:pos+1+len(boundary)]
+                stage=1
+                try:dims=jpeg_dimensions(raw)
+                except ValueError:continue
+                last=monotonic()
+                yield raw,dims
+
+def fetch_frames(url,stop,emit):
+    p=camera_url(url)
+    ctx=ssl.create_default_context()
+    addresses=public_addresses(HOST)
+    while not stop.is_set():
+        conn=PublicHTTPS(HOST,addresses,ctx)
+        received=False
+        last=0.0
+        try:
+            conn.request("GET",p.path,headers={"Accept":"multipart/x-mixed-replace, image/jpeg","Connection":"close","User-Agent":"Warder-Live-TV"})
+            with conn.getresponse() as res:
+                if res.status!=200:raise ValueError("MJPEG HTTP %d"%res.status)
+                for frame in stream_parts(res,stop):
+                    received=True
+                    now=monotonic()
+                    if now-last>=0.25 and not stop.is_set():
+                        emit(frame)
+                        last=now
+        finally:
+            conn.close()
+        if not received:raise ValueError("No complete JPEG frame received")
+        stop.wait(1.5)
+
+def trial_rows():
+    return [("cam:keelung:5dc09fe8","Keelung – Xin’er Road / Yi 4th Road (E)",None,
+             {"camera":True,"country":"Taiwan","category":"Doprava","provider":"Keelung City DOT","badge":"CAM","media_sources":(("mjpeg",TRIAL),)})]

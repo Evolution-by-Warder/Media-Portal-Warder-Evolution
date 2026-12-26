@@ -1,0 +1,140 @@
+"""Optional per-source Enigma2 players. Never use a catalogue URL as a local endpoint."""
+from pathlib import Path
+from importlib import import_module
+from shutil import which
+import re
+import socket
+from urllib.parse import parse_qsl, urlsplit
+from .preview_hls import checked_url, public_addresses
+
+LOOPBACK = "http://127.0.0.1:8088/"
+PLAYER_PACKAGES = {
+    "preview": ("ffmpeg",),
+    "proxy": ("enigma2-plugin-extensions-streamlinkproxy",),
+    "browser": ("enigma2-plugin-extensions-openhbbtvbrowser",),
+    "alternate": ("enigma2-plugin-systemplugins-serviceapp", "exteplayer3"),
+}
+SUPPORTED_BROWSER_BIN = "/usr/bin/openhbbtvbrowser"
+SAFE_PAGE = re.compile(r"[A-Za-z0-9:/?&=._%+~@;-]{1,2048}")
+SAFE_PATH = re.compile(r"/(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+/?")
+
+def page_target(raw):
+    if not isinstance(raw, str) or not SAFE_PAGE.fullmatch(raw):
+        raise ValueError("Invalid web camera address")
+    if raw.startswith(LOOPBACK):
+        raw = raw[len(LOOPBACK):]
+        if raw.startswith(("www.skylinewebcams.com/","www.earthcam.com/")):
+            raw = "https://" + raw
+    p=checked_url(raw)
+    if not SAFE_PATH.fullmatch(p.path) or any(x in (".","..") for x in p.path.split("/")):
+        raise ValueError("Invalid camera page")
+    host=p.hostname
+    if host in ("www.skylinewebcams.com","skylinewebcams.com"):
+        if not re.fullmatch(r"/[a-z]{2}/webcam/[A-Za-z0-9_./~-]+\.html",p.path) or p.query:
+            raise ValueError("Invalid Skyline camera")
+        return "browser",raw
+    if host in ("www.earthcam.com","earthcam.com"):
+        if p.query and not re.fullmatch(r"cam=[A-Za-z0-9_-]{1,100}",p.query):
+            raise ValueError("Invalid EarthCam camera")
+        return "browser",raw
+    if host in ("www.youtube.com","youtube.com") and p.path=="/watch" and re.fullmatch(r"v=[A-Za-z0-9_-]{11}",p.query):
+        return "proxy",raw
+    if host in ("www.twitch.tv","twitch.tv") and not p.query and re.fullmatch(r"/[A-Za-z0-9_]{2,40}",p.path):
+        return "proxy",raw
+    raise ValueError("Unsupported web camera provider")
+
+def _validate_nested_camera(p,nested):
+    h=p.hostname or ""
+    if h in ("youtube.com","www.youtube.com") and not p.query and re.fullmatch(
+            r"/(?:channel/UC[A-Za-z0-9_-]{22}|@[A-Za-z0-9_.-]{2,100})/live/?",p.path):
+        return
+    if re.fullmatch(r"(?:g[0-9]{1,2}\.)?ipcamlive\.com",h) and p.path=="/player/player.php":
+        pairs=parse_qsl(p.query.replace("&amp;","&"),strict_parsing=True)
+        allowed={"alias","autoplay","mute","skin","disableautofullscreen","disablestorageplayer",
+                 "disableplaybackspeedbutton","disableframecapture","disabletimelapseplayer",
+                 "disabledownloadbutton","disableuserpause","disablezoombutton","disablenavigation",
+                 "disablevideofit"}
+        if (len(pairs)==len(dict(pairs)) and "alias" in dict(pairs) and
+                all(k in allowed and re.fullmatch(r"[A-Za-z0-9_-]{1,100}",v) for k,v in pairs)):
+            return
+    if not p.query:
+        patterns={"www.earthtv.com":r"/[a-z]{2}/webcam/[A-Za-z0-9_/-]+",
+                  "www.ozolio.com":r"/explore/[A-Za-z0-9]+/?",
+                  "balticlivecam.com":r"/[a-z]{2}/cameras/[A-Za-z0-9_/-]+",
+                  "www.dailymotion.com":r"/video/[A-Za-z0-9]+/?",
+                  "vk.com":r"/video-?[0-9]+_[0-9]+/?"}
+        if h in patterns and re.fullmatch(patterns[h],p.path):
+            return
+    if h=="livespotting.tv" and p.path=="/locations" and re.fullmatch(r"id=[A-Za-z0-9_-]+",p.query):
+        return
+    page_target(nested)
+
+
+class ProxyUnavailable(OSError):
+    pass
+
+def proxy_details(raw):
+    """Return original payload, public destination URL and DNS port for one proxy entry."""
+    if not isinstance(raw,str) or not SAFE_PAGE.fullmatch(raw):
+        raise ValueError("Invalid proxy camera address")
+    match=re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):8088/(.+)",raw)
+    if not match:
+        mode,target=page_target(raw)
+        p=urlsplit(target)
+        destination=(p.netloc+p.path+("?"+p.query if p.query else "")) if mode=="browser" else target
+        return destination,target,p.port or 443
+    payload=match[1]
+    quality=re.match(r"q=(?:worst|best|[0-9]{2,4}p?)/",payload)
+    nested=payload[len(quality[0]):] if quality else payload
+    if not nested.startswith(("http://","https://")):
+        nested="https://"+nested
+    p=checked_url(nested,media=True,http=True)
+    if p.path.lower().endswith(".m3u8"):
+        # An opaque/signed source must not be copied out of a supplied local file.
+        if p.query and not re.fullmatch(r"autoplay=(?:0|1|true|false)",p.query):
+            raise ValueError("Unsupported stream query")
+    else:
+        _validate_nested_camera(p,nested)
+    return payload,nested,p.port or (443 if p.scheme=="https" else 80)
+
+def proxy_url(raw, stop, connect=socket.create_connection):
+    destination,target,port=proxy_details(raw)
+    if stop.is_set():
+        raise InterruptedError()
+    p=urlsplit(target)
+    try:
+        with connect(("127.0.0.1",8088),timeout=.6):
+            pass
+    except OSError as exc:
+        raise ProxyUnavailable() from exc
+    public_addresses(p.hostname,port=port)
+    if stop.is_set():
+        raise InterruptedError()
+    return LOOPBACK+destination
+
+
+def browser_screen(raw, importer=import_module, binary=SUPPORTED_BROWSER_BIN):
+    mode,url=page_target(raw)
+    if mode!="browser":
+        raise ValueError("Not a browser source")
+    if not which(binary):
+        raise ImportError("OpenHbbTVBrowser not installed")
+    return importer("Plugins.Extensions.HbbTV.hbbtv").HbbTVWindow,url
+
+def alternate_types(exists=None, finder=which):
+    if exists is None:
+        root=Path(__file__).resolve().parents[2]
+        exists=lambda:any((root/"SystemPlugins"/d/"plugin.py").is_file() or (root/"SystemPlugins"/d/"plugin.pyc").is_file() for d in ("ServiceApp","serviceapp"))
+    if not exists():
+        return ()
+    result=[]
+    if finder("exteplayer3"):
+        result.append(5002)
+    if finder("gstplayer_gst-1.0") or finder("gstplayer"):
+        result.append(5001)
+    return tuple(result)
+
+def feed_packages(output, desired):
+    # Match the exact name as printed by opkg, never descriptions/substrings.
+    names={line.split(" - ",1)[0].strip() for line in output.splitlines() if " - " in line}
+    return tuple(p for p in desired if p in names)

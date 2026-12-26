@@ -1,0 +1,27 @@
+"""Shared Warder gold navigation system, with separate TV/camera groups."""
+WORLD_IDS=('all_tv','fav_tv','tv','cat_tv','hist_tv','all_camera','fav_camera','cameras','cat_camera','hist_camera','search','world-settings')
+WORLD_Y=(269,313,357,401,445,537,581,625,669,713,778,833)
+WORLD_LABELS=('Všetky stanice','Obľúbené','Krajiny','Kategórie','História','Všetky kamery','Obľúbené','Krajiny','Kategórie','História','Hľadať','Nastavenia')
+ICONS={
+ 'localmedia':'video','local-storage':'categories','local-playlist':'series','local-music':'radio','local-history':'history','local-search':'search','local-settings':'settings',
+ 'iptv':'stations','livetv':'countries','webcam':'section-cam','youtube':'video','radio':'radio','live':'stations',
+ 'all_tv':'stations','fav_tv':'favourites','tv':'countries','cat_tv':'categories','hist_tv':'history',
+ 'all_camera':'camera','fav_camera':'favourites','cameras':'countries','cat_camera':'categories','hist_camera':'history',
+ 'stations':'stations','countries':'countries','genres':'categories','categories':'categories',
+ 'favourites':'favourites','history':'history','search':'search','accounts':'categories','config':'settings','advanced':'settings',
+ 'films':'film','series':'series','recordings':'recording','archive':'history','epg':'calendar',
+ 'yt-videos':'video','yt-search':'search','yt-categories':'categories','yt-favourites':'favourites',
+ 'yt-subscriptions':'favourites','yt-history':'history','yt-channels':'stations','yt-playlists':'series','yt-settings':'settings',
+}
+TITLE_ICONS={'iptv':'stations','youtube':'video','world tv':'countries','radio':'radio','live tv':'stations','tv stanice':'stations','všetky stanice':'stations','všetky kamery':'camera','webkamery':'camera','obľúbené':'favourites','krajiny':'countries','kategórie':'categories','žánre':'categories','história':'history','hľadať':'search','filmy':'film','seriály':'series','nahrávky':'recording','nastavenia':'settings','konfigurácia':'settings','správa účtov':'categories','videá':'video','playlisty':'series','moje kanály':'stations','archív':'history','epg':'calendar'}
+def grouped(items):return tuple(x.id for x in items)==WORLD_IDS
+def icon_name(item_id,title):return ICONS.get(item_id,TITLE_ICONS.get(title.casefold(),'categories'))
+def row_y(index,world=False):return WORLD_Y[index] if world else 245+index*55+(16 if index>=6 else 0)
+
+SETTINGS_IDS=('portal-settings','accounts','config','yt-settings','radio-settings','world-settings','local-settings')
+def settings_index(items):
+    return next((i for i,x in enumerate(items) if x.id in SETTINGS_IDS),None)
+def nav_row_y(index,world=False,settings=None):
+    return row_y(index,world)+(16 if not world and index==settings and index!=6 else 0)
+def settings_line_y(index,world=False):
+    return 824 if world else nav_row_y(index,world,index)-14

@@ -1,0 +1,51 @@
+"""Offline Enigma2-language selection using the same 21 language codes as Warder Radio."""
+import json
+from functools import lru_cache
+from pathlib import Path
+
+ROOT=Path(__file__).with_name("locale")
+SUPPORTED=frozenset("al cs de el en es et fa fr hu it lt nl pl pt ro ru sk tr uk zh".split())
+ALIASES={"sq":"al","alb":"al","sqi":"al","cz":"cs","gr":"el","ua":"uk","cn":"zh"}
+FORCE=None
+
+def lang():
+    if FORCE is not None:
+        value=FORCE
+    else:
+        try:
+            from Components.Language import language
+            value=language.getLanguage()
+        except (ImportError,AttributeError,TypeError):
+            value="en"
+    code=str(value).replace("-","_").partition("_")[0].lower()
+    code=ALIASES.get(code,code)
+    return code if code in SUPPORTED else "en"
+
+@lru_cache(maxsize=24)
+def pack(code):
+    with (ROOT/(code+".json")).open("r",encoding="utf-8") as f:
+        return json.load(f)
+
+def t(key):
+    try:
+        return pack(lang())["text"].get(key,key)
+    except (OSError,ValueError,TypeError,KeyError):
+        return key
+
+def term_for(p,kind,raw):
+    if not raw:return raw
+    if kind=="country":return p["countries"].get(raw,raw)
+    if kind=="language":return p["languages"].get(raw,raw)
+    if kind=="category":return p["text"].get("Uncategorized","Uncategorized") if raw=="Nezaradené" else p["categories"].get(raw,raw)
+    if kind=="provider":
+        if raw=="Chýba prehrateľný zdroj":return p["text"].get("No stream available","No stream available")
+        left,sep,ending=raw.rpartition(" · ")
+        if sep and ending=="neoverené":return left+sep+p["text"].get("Not tested","Not tested")
+    return raw
+
+def term(kind,raw):
+    return term_for(pack(lang()),kind,raw) if raw else raw
+
+def datetime_labels(now):
+    p=pack(lang())
+    return p["weekdays"][now.weekday()],p["date"].replace("{d}",str(now.day)).replace("{m}",p["months"][now.month-1]).replace("{y}",str(now.year))

@@ -1,0 +1,67 @@
+"""Read-only diagnostic of the actual ČT player resolver; never print stream URLs."""
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from urllib.parse import parse_qs, urlsplit
+
+from . import ct_live as ct
+from pathlib import Path
+
+def version():
+    return (Path(__file__).resolve().parents[1]/"module_versions"/"worldtv.txt").read_text(encoding="ascii").strip()
+
+
+def inspect_station(number, stop, fetch, guide, resolve=ct.resolve_ct):
+    status = []
+
+    def traced(url, limit, stop):
+        parsed = urlsplit(url)
+        is_live = parsed.hostname == ct.ORIGIN and "/playlist-live/" in parsed.path
+        if is_live:
+            fmt = parse_qs(parsed.query).get("streamType", ["?"])[0].upper()
+            encoder = parsed.path.rsplit("/", 1)[-1]
+            status.append(fmt + " " + encoder + ": request failed")
+        result = fetch(url, limit, stop)
+        if is_live:
+            effective, raw = result
+            data = json.loads(raw)
+            urls = data.get("streamUrls") if isinstance(data, dict) else None
+            blocked = urls.get("isBlocked") if isinstance(urls, dict) else None
+            status[-1] = fmt + " " + encoder + ": blocked=" + str(blocked)
+        return result
+
+    try:
+        manifest = resolve(number, stop, traced, guide)
+        result = "manifest accepted, playback not tested; host=" + str(urlsplit(manifest).hostname)
+    except ct.CtUnavailable:
+        result = "no stream offered"
+    except Exception as exc:
+        result = type(exc).__name__
+    return number + ": " + "; ".join(status + [result])
+
+
+def main():
+    print(version(), flush=True)
+    stop = Event()
+    try:
+        guide = ct._guide(stop)
+    except Exception as exc:
+        guide = None
+        print("iVysilani guide:", type(exc).__name__)
+
+    def load_guide(_):
+        if guide is None:
+            raise ValueError("iVysilani guide unavailable")
+        return guide
+
+    def check(number):
+        source = ct.PublicFetch(host_allowed=lambda host: host == ct.ORIGIN)
+        return inspect_station(number, stop, source, load_guide)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for line in pool.map(check, (k for k in ct.CHANNELS if k not in ct._REGIONS)):
+            print(line)
+
+
+if __name__ == "__main__":
+    main()

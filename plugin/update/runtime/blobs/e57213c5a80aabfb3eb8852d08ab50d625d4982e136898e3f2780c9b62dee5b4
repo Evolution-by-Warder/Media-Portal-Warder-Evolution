@@ -1,0 +1,25 @@
+"""Resolve the station-owned feeds for the two existing TV Noe entries."""
+import json
+from .preview_hls import PublicFetch, checked_url, public_addresses
+
+CHANNELS = {"tvg:cz:iieqzq118hx5yv": "Noe", "cz:noeplus": "Noe Plus"}
+URL = "https://api.tvnoe.cz/live"
+
+def official_noe_row(row):
+    if row[0] not in CHANNELS or row[3].get("country") != "Česko":
+        return row
+    return (row[0], row[1], None, {**row[3], "provider":"TV Noe"})
+
+def resolve_noe(key, stop, fetch=None, check_host=None):
+    if key not in CHANNELS or stop.is_set():
+        raise ValueError("Invalid Noe selection")
+    fetch = fetch or PublicFetch(host_allowed=lambda host:host=="api.tvnoe.cz")
+    effective, raw = fetch(URL, 256*1024, stop)
+    if checked_url(effective).hostname!="api.tvnoe.cz" or stop.is_set():
+        raise ValueError("Invalid Noe response")
+    uri = json.loads(raw)["stream"][CHANNELS[key]]
+    parsed = checked_url(uri)
+    if not parsed.hostname.endswith(".quickmedia.tv") or not parsed.path.lower().endswith(".m3u8"):
+        raise ValueError("Unexpected Noe manifest")
+    (check_host or public_addresses)(parsed.hostname)
+    return uri
