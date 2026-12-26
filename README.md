@@ -2,6 +2,6 @@
 
 IPTV · YouTube · World TV · Webkamery · Radio · Media Player
 
-[Release 1.0.0 / IPK and corresponding GPL source](https://github.com/Evolution-by-Warder/Media-Portal-Warder-Evolution/releases/tag/v1.0.0)
+[Release 1.0.2 / IPK and corresponding GPL source](https://github.com/Evolution-by-Warder/Media-Portal-Warder-Evolution/releases/tag/v1.0.2)
 
-Installation replaces the former Warder Radio, YouTube and Live TV plugins and migrates their settings. The GUI restarts automatically after OPKG completes.
+Installation migrates the former Warder plugins and restarts the GUI after OPKG completes. System directory permission compatibility; private Warder settings remain protected.
