@@ -1,0 +1,345 @@
+"""One UI-side state machine, one serial worker; cancellations never publish stale pages."""
+from dataclasses import dataclass
+from threading import Event,Thread,Lock
+from queue import Queue,Empty
+from .model import Page,Item,Action,DeleteRecording
+
+@dataclass
+class Reply:
+    gen:int; kind:str; page:object=None; controller:object=None; error:bool=False
+
+def close_quietly(c):
+    try:c.close()
+    except Exception:pass
+
+class Worker:
+    """Controller closure happens on worker, never blocks Enigma2 GUI."""
+    def __init__(self):
+        self.lock=Lock();self.jobs=Queue(maxsize=1);self.results=Queue(maxsize=1)
+        self.cleanup=Queue();self.generation=0;self.signal=None;self.stopped=False
+        self.thread=Thread(target=self.run,daemon=True);self.thread.start()
+    def retire(self,c):
+        if c is not None:self.cleanup.put(c)
+    def discard(self,r):
+        if r.kind=="open" and r.controller is not None:self.retire(r.controller)
+        if r.kind=="action" and isinstance(r.page,Action) and r.page.kind=='play':
+            self.retire(r.page.payload.owner)
+    def _cancel_locked(self):
+        self.generation+=1
+        if self.signal:self.signal.set()
+        try:self.jobs.get_nowait()[1].set()
+        except Empty:pass
+        try:self.discard(self.results.get_nowait())
+        except Empty:pass
+    def cancel(self):
+        with self.lock:self._cancel_locked()
+    def submit(self,job):
+        with self.lock:
+            if self.stopped:raise RuntimeError("Worker closed")
+            self._cancel_locked();self.signal=Event();g=self.generation;self.jobs.put_nowait((g,self.signal,job));return g
+    def run(self):
+        while True:
+            while True:
+                try:close_quietly(self.cleanup.get_nowait())
+                except Empty:break
+            with self.lock:
+                if self.stopped and self.jobs.empty() and self.cleanup.empty():return
+            try:g,signal,job=self.jobs.get(timeout=.05)
+            except Empty:continue
+            if signal.is_set():continue
+            try:r=job(g,signal)
+            except Exception as exc:
+                message=None
+                # Fixed diagnostics for genuine subscriber adapter errors,
+                # never raw response bodies or credentials.
+                if type(exc).__name__ in ('IPTVError','AuthenticationRequired','UnsupportedPortal'):
+                    message={
+                        'Refresh selected provider page; no supported playback ticket':'Stanica neposkytla prehrávací odkaz',
+                        'Portal did not return playback address':'Server neposkytol prehrávací odkaz',
+                        'Portal empty response at create_link':'Server vrátil prázdny prehrávací odkaz',
+                        'Invalid portal JSON at create_link':'Server vrátil neplatný formát odkazu',
+                        'Invalid portal response envelope at create_link':'Server vrátil neplatný formát odkazu',
+                        'Portal rejected authorized session':'Server odmietol prihlásenú reláciu',
+                        'Portal rejected request':'Server odmietol požiadavku',
+                        'Provider request timed out':'Server neodpovedal včas',
+                        'Provider request failed':'Server neodpovedal úspešne',
+                        'Invalid portal playback ticket':'Server poskytol neplatný prehrávací odkaz',
+                        'Unsupported portal media hint':'Server poskytol nepodporovaný formát odkazu',
+                        'Provider does not support requested section':'Server nepodporuje túto sekciu',
+                        'Portal account expired':'Platnosť účtu vypršala',
+                    }.get(str(exc))
+                r=Reply(g,"error",error=message or True)
+            with self.lock:
+                if self.stopped or signal.is_set() or g!=self.generation:self.discard(r)
+                else:
+                    try:self.discard(self.results.get_nowait())
+                    except Empty:pass
+                    self.results.put_nowait(r)
+    def poll(self):
+        with self.lock:
+            try:r=self.results.get_nowait()
+            except Empty:return None
+            if self.stopped or r.gen!=self.generation:self.discard(r);return None
+            return r
+    def stop(self):
+        with self.lock:self._cancel_locked();self.stopped=True
+
+class Portal:
+    def __init__(self,sources,registry,fixture_mode=True,reload_sources=None):
+        self.sources=tuple(sources);self.registry=registry;self.fixture_mode=bool(fixture_mode);self.reload_sources=reload_sources
+        if len({s.id for s in self.sources})!=len(self.sources):raise ValueError("Duplicate source")
+        self.worker=Worker()
+        self.home_filter=""
+        self.controller=None;self.source=None;self.pending=None;self.stack=[];self.closed=False;self.error="";self.pending_action=None
+        self.world_preview=None;self.page=self.home_page();self._account_stamp=None
+    def home_page(self):
+        names={"iptv":"IPTV","stalker":"Stalker / Ministra","youtube":"YouTube","livetv":"World TV","webcam":"Webkamery","radio":"Radio","localmedia":"Media Player"}
+        modules=tuple(dict.fromkeys(s.module for s in self.sources))
+        descriptions={"iptv":"Televízia, filmy a seriály","stalker":"Televízia, filmy a seriály","youtube":"Videá","livetv":"TV stanice","webcam":"Krajiny a lokality","radio":"Internetové rádio","localmedia":"Lokálne videá a hudba"}
+        menu=tuple(Item(m,names.get(m,m),descriptions.get(m,""),{"iptv":"IP","stalker":"STB","youtube":"YT","livetv":"TV","webcam":"CAM","radio":"RAD","localmedia":"MED"}.get(m,"MD"),enabled=any(s.module==m and s.available and self.registry.available(m) for s in self.sources)) for m in modules)
+        if not self.fixture_mode:menu+=(Item("portal-settings","Nastavenia","Spoločné nastavenia Media Portálu"),)
+        choices=tuple(s for s in self.sources if s.module==self.home_filter)
+        rows=tuple(Item(s.id,s.label,s.subtitle,{"iptv":"IP","stalker":"STB","youtube":"YT","livetv":"TV","webcam":"CAM","radio":"RAD","localmedia":"MED"}.get(s.module,"MD"),"",
+                        (("Modul",names.get(s.module,s.module)),("Stav",("DEMO" if self.fixture_mode else "Pripravený") if s.available and self.registry.available(s.module) else "Nedostupné")),
+                        s.available and self.registry.available(s.module)) for s in choices) if sum(s.available and self.registry.available(s.module) for s in choices)>1 else ()
+        selected=self.home_filter or (menu[0].id if menu else "")
+        return Page("home",names.get(self.home_filter,"Warder Media Portal"),"- by Warder -",menu,rows,selected,
+                    (getattr(self.registry,"maintenance_notice","") or (("Vyberte účet" if self.home_filter in ("iptv","stalker") else "Vyberte službu") if rows else "Vyberte modul")),self.fixture_mode)
+    def refresh_accounts(self):
+        return False
+    def activate(self,id):
+        if self.closed or self.page.id!="home":return False
+        src=next((x for x in self.sources if x.id==id),None)
+        if src is None or not src.available or not self.registry.available(src.module):return False
+        self.error=""
+        def job(g,cancel):
+            c=None
+            try:
+                c=self.registry.create(src)
+                page=c.open(cancel)
+                if not isinstance(page,Page) or page.id=="home":raise ValueError("Invalid module page")
+                return Reply(g,"open",page,c)
+            except Exception:
+                if c is not None:close_quietly(c)
+                return Reply(g,"error",error=True)
+        self.pending=(self.worker.submit(job),"open",src);return True
+    def choose(self,id,origin="row",replace_menu=False):
+        if self.closed or origin not in ("row","menu"):return False
+        if self.page.id=="home":
+            if origin=="menu" and id in ("iptv","stalker"):self.refresh_accounts()
+            if origin=="row":return self.activate(id)
+            if id not in {x.id for x in self.page.menu if x.enabled}:return False
+            self.worker.cancel();self.pending=None;self.home_filter=id;self.page=self.home_page();self.error=""
+            entries=tuple(s for s in self.sources if s.module==id and s.available and self.registry.available(id))
+            if len(entries)==1:return self.activate(entries[0].id)
+            return True
+        items=self.page.rows if origin=="row" else self.page.menu
+        item=next((a for a in items if a.id==id and a.enabled),None)
+        if item is None:return False
+        self.error="";self._drop_action();controller=self.controller;page=self.page
+        def job(g,cancel):
+            direct=getattr(controller,'play_selected',None)
+            result=direct(page,item,cancel) if origin=='row' and item.id.startswith('video:') and callable(direct) else controller.request(page,item,origin,cancel)
+            if isinstance(result,Action):return Reply(g,"action",result)
+            if not isinstance(result,Page) or result.id=="home":raise ValueError("Invalid module page")
+            return Reply(g,"menu_root" if replace_menu and origin=="menu" else "setup_done" if page.id=="iptv:setup" and result.id!="iptv:setup" else "replace" if page.id=="iptv:setup" or result.replace_current or (result.id==page.id and origin=="menu" and self.source is not None and self.source.module in ("iptv","stalker")) or (result.id==page.id and page.id.startswith(("radio:detail:","yt:video:","iptv:manage:","yt:settings","world:sources:"))) else "page",result)
+        self.pending=(self.worker.submit(job),"page",page);return True
+    def import_browser(self,ident=None):
+        """One right-hand directory view, retaining its accounts parent."""
+        parent=self.page
+        if self.closed or self.pending or self.source is None or self.source.module not in ('iptv','stalker') or parent.id!='iptv:setup' or parent.heading!='Správa účtov':return False
+        if ident is None:
+            page=parent;key='import'
+        else:
+            data=self.world_preview
+            if data is None or data[0] is not parent or data[1]!='import':return False
+            page=data[2];key=ident
+        item=next((x for x in page.rows if x.id==key and x.enabled),None)
+        if item is None:return False
+        controller=self.controller;self.error='';self._drop_action()
+        def job(g,cancel):
+            result=controller.request(page,item,'row',cancel)
+            if not isinstance(result,Page) or result.id!='iptv:setup' or result.active_menu!='accounts':raise ValueError('Invalid import browser page')
+            if result.heading=='Importovať účty':return Reply(g,'world_preview',(parent,'import',result))
+            if result.heading=='Správa účtov':return Reply(g,'replace',result)
+            raise ValueError('Invalid import browser result')
+        self.pending=(self.worker.submit(job),'import_browser',parent);return True
+    def world_browse(self,id):
+        page=self.page
+        if self.closed or self.source is None:return False
+        radio=self.source.module=='radio' and page.id in ('radio:countries','radio:genres')
+        youtube=self.source.module=='youtube' and page.id in ('yt:home','yt:subscriptions','yt:channels')
+        if not (radio or youtube or self.source.module in ('livetv','webcam') and page.id.startswith(('world:countries:','world:categories:'))):return False
+        item=next((x for x in page.rows if x.id==id and x.enabled),None)
+        if item is None:return False
+        self.world_preview=None;self.error="";self._drop_action();controller=self.controller
+        def job(g,cancel):
+            result=controller.request(page,item,'row',cancel)
+            if not isinstance(result,Page) or not result.id.startswith('radio:catalog:' if radio else 'yt:list' if youtube else 'world:items:'):raise ValueError('Invalid station list')
+            return Reply(g,'world_preview',(page,id,result))
+        self.pending=(self.worker.submit(job),'world_preview',page);return True
+    def world_station(self,id,context=None):
+        data=self.world_preview
+        if self.closed or self.pending or data is None or data[0] is not self.page:return False
+        parent,_,page=data
+        item=next((x for x in page.rows if x.id==id and x.enabled and (context is None or context in x.contexts)),None)
+        if item is None:return False
+        self.error="";self._drop_action();controller=self.controller
+        append=bool(self.source and context is None and (self.source.module=='radio' and item.id.startswith('next:') or self.source.module=='youtube' and item.id=='yt:more' or self.source.module in ('iptv','stalker') and item.id.startswith('page:')))
+        def job(g,cancel):
+            direct=getattr(controller,'play_selected',None)
+            result=direct(page,item,cancel) if context is None and item.id.startswith('video:') and callable(direct) else controller.request(page,item,'row',cancel) if context is None else controller.context(page,item,context,cancel)
+            if isinstance(result,Action):return Reply(g,'action',result)
+            if not isinstance(result,Page) or result.id=='home':raise ValueError('Invalid station action')
+            if append and result.id.startswith(('radio:catalog:','yt:list','iptv:items:')):return Reply(g,'world_preview',(parent,data[1],result))
+            return Reply(g,'page',result)
+        self.pending=(self.worker.submit(job),'world_preview' if append else 'page',parent);return True
+    def youtube_option(self,parent,video_page,item,key):
+        if self.closed or not self.source or self.source.module!='youtube' or self.page is not parent:return False
+        if video_page is not parent and (self.world_preview is None or self.world_preview[0] is not parent or self.world_preview[2] is not video_page):return False
+        ctl=self.controller;self.error='';self._drop_action()
+        def job(g,cancel):
+            result=ctl.perform(video_page,item,key,cancel)
+            if isinstance(result,Action):return Reply(g,'action',result)
+            if not isinstance(result,Page):raise ValueError('Invalid YouTube action')
+            return Reply(g,'replace' if result.replace_current else 'page',result)
+        self.pending=(self.worker.submit(job),'page',parent);return True
+    def context(self,id,key):
+        if self.closed or self.controller is None:return False
+        page=self.page;item=next((x for x in page.rows if x.id==id and x.enabled and key in x.contexts),None)
+        controller=self.controller
+        if item is None or not callable(getattr(controller,'context',None)):return False
+        self.error="";self._drop_action()
+        def job(g,cancel):
+            result=controller.context(page,item,key,cancel)
+            if isinstance(result,Action):return Reply(g,"action",result)
+            if not isinstance(result,Page) or result.id=="home":raise ValueError("Invalid context page")
+            return Reply(g,"replace" if page.id.startswith("local:") and result.replace_current else "page",result)
+        self.pending=(self.worker.submit(job),"page",page);return True
+    def poll(self):
+        r=self.worker.poll()
+        if r is None:return False
+        pending=self.pending;self.pending=None
+        if not pending or pending[0]!=r.gen:self.worker.discard(r);return False
+        if r.error:self.error=r.error if isinstance(r.error,str) else "Obsah sa nepodarilo načítať";return True
+        if r.kind=="world_preview":
+            if r.page[0] is self.page:self.world_preview=r.page
+        elif r.kind=="open":
+            self.source=pending[2];self.controller=r.controller;self.page=r.page;self.stack=[]
+        elif r.kind=="page":
+            self.stack.append(pending[2]);self.page=r.page
+        elif r.kind in ("setup_done","menu_root"):
+            self.stack=[];self.page=r.page
+        elif r.kind=="replace":
+            if self.stack and self.stack[-1].id==r.page.id:self.stack.pop()
+            self.page=r.page
+        elif r.kind=="action":
+            self.pending_action=(r.page,self.source,self.page)
+        return True
+    def _drop_action(self):
+        a=self.pending_action;self.pending_action=None
+        if a and a[0].kind=='play':self.worker.retire(a[0].payload.owner)
+    def take_action(self):
+        action=self.pending_action
+        if action and action[1] is self.source and action[2] is self.page and not self.closed:
+            self.pending_action=None;return action
+        self._drop_action();return None
+    def search(self,source,page,term,scope=None):
+        if self.closed or source is not self.source or page is not self.page or not isinstance(term,str) or not term.strip() or len(term)>150 or any(ord(x)<32 for x in term):return False
+        controller=self.controller
+        if scope not in (None,'youtube_playlist'):return False
+        method=getattr(controller,'search_playlist' if scope=='youtube_playlist' else 'search',None)
+        if not callable(method):return False
+        self.error="";self._drop_action()
+        def job(g,cancel):
+            result=method(page,term,cancel)
+            if not isinstance(result,Page) or result.id=="home":raise ValueError("Invalid search page")
+            return Reply(g,"page",result)
+        self.pending=(self.worker.submit(job),"page",page);return True
+    def edit(self,source,page,key,value):
+        if self.closed or source is not self.source or page is not self.page or not isinstance(value,str) or len(value)>8192 or any(ord(x)<32 for x in value):return False
+        controller=self.controller
+        if not callable(getattr(controller,'edit',None)):return False
+        self.error="";self._drop_action()
+        def job(g,cancel):
+            result=controller.edit(page,key,value,cancel)
+            if not isinstance(result,Page) or result.id=="home":raise ValueError("Invalid edit page")
+            return Reply(g,"replace",result)
+        self.pending=(self.worker.submit(job),"replace",page);return True
+    def add_radio_station(self,source,page,name,url):
+        if self.closed or self.pending or source is not self.source or page is not self.page or source.module!='radio':return False
+        controller=self.controller
+        fn=getattr(controller,'add_custom_page',None)
+        if not callable(fn):return False
+        def job(g,stop):
+            result=fn(name,url,stop)
+            if not isinstance(result,Page) or result.id!='radio:catalog:custom':raise ValueError('Invalid custom stations')
+            return Reply(g,'menu_root',result)
+        self.pending=(self.worker.submit(job),'page',page);return True
+    def iptv_option(self,source,page,item,key,content_page=None):
+        if self.closed or self.pending or source is not self.source or page is not self.page or source.module not in ('iptv','stalker'):return False
+        content=content_page or page;preview=self.world_preview
+        if content is not page and (not preview or preview[0] is not page or preview[2] is not content):return False
+        controller=self.controller
+        if key not in {x.id for x in controller.menu_options(content,item)}:return False
+        def job(g,cancel):
+            result=controller.perform(content,item,key,cancel)
+            if isinstance(result,Action):return Reply(g,'action',result)
+            if not isinstance(result,Page):raise ValueError('Invalid IPTV options')
+            if content is not page:return Reply(g,'world_preview',(page,preview[1],result))
+            return Reply(g,'replace',result)
+        self.pending=(self.worker.submit(job),'world_preview' if content is not page else 'page',page);return True
+    def confirm_iptv_delete(self,source,page,request):
+        from .model import DeleteIPTVAccount
+        if self.closed or self.pending or source is not self.source or page is not self.page or source.module not in ('iptv','stalker') or not isinstance(request,DeleteIPTVAccount):return False
+        controller=self.controller
+        def job(g,cancel):
+            return Reply(g,'replace',controller.delete_account(request.key,cancel))
+        self.pending=(self.worker.submit(job),'replace',page);return True
+    def local_option(self,source,page,item,option):
+        if self.closed or self.pending or source is not self.source or source.module!='localmedia' or page is not self.page or item not in page.rows:return False
+        controller=self.controller;self.error='';self._drop_action()
+        def job(g,stop):
+            result=controller.perform(page,item,option,stop)
+            if isinstance(result,Action):return Reply(g,'action',result)
+            if not isinstance(result,Page) or not result.id.startswith('local:'):raise ValueError('Invalid local option result')
+            return Reply(g,'replace',result)
+        self.pending=(self.worker.submit(job),'page',page);return True
+    def confirm_local_delete(self,source,page,request):
+        from .model import LocalDelete
+        if self.closed or self.pending or source is not self.source or source.module!='localmedia' or page is not self.page or not isinstance(request,LocalDelete):return False
+        controller=self.controller;self.error='';self._drop_action()
+        def job(g,stop):
+            result=controller.delete_confirmed(page,request,stop)
+            if not isinstance(result,Page) or not result.id.startswith('local:'):raise ValueError('Invalid local deletion result')
+            return Reply(g,'replace',result)
+        self.pending=(self.worker.submit(job),'replace',page);return True
+    def confirm_delete(self,source,page,request):
+        if self.closed or source is not self.source or page is not self.page or not isinstance(request,DeleteRecording):return False
+        controller=self.controller
+        if not callable(getattr(controller,'delete_recording',None)):return False
+        self.error='';self._drop_action()
+        def job(g,cancel):
+            result=controller.delete_recording(page,request,cancel)
+            if not isinstance(result,Page) or result.id!='radio:recordings':raise ValueError('Invalid recording list')
+            return Reply(g,'replace',result)
+        self.pending=(self.worker.submit(job),'replace',page);return True
+    def back(self):
+        if self.closed:return False
+        self.error="";self._drop_action()
+        if self.pending is not None:self.worker.cancel();self.pending=None;return True
+        if self.stack:self.page=self.stack.pop();return True
+        if self.page.id=="home" and self.home_filter:
+            self.home_filter="";self.page=self.home_page();return True
+        if self.controller is not None:self.home();return True
+        return False
+    def home(self):
+        self.worker.cancel();self.pending=None;self.stack=[];self.error="";self._drop_action();self.world_preview=None
+        self.worker.retire(self.controller);self.controller=None;self.source=None;self.home_filter=""
+        if self.reload_sources is not None:
+            try:self.sources,self.registry=self.reload_sources()
+            except Exception:self.error="Zdroje sa nepodarilo obnoviť"
+        self.page=self.home_page()
+    def close(self):
+        if not self.closed:
+            self.closed=True;self.worker.retire(self.controller);self.controller=None;self.pending=None;self._drop_action();self.worker.stop()
