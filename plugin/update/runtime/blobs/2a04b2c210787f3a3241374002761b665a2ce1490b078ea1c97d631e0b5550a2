@@ -1,0 +1,86 @@
+"""IPTV engine choices; retain the original per-account Warder semantics.
+
+This module only describes local playback capabilities. It never opens a
+network stream, changes system settings, or installs a component.
+"""
+from importlib import import_module
+from pathlib import Path
+from shutil import which
+from threading import current_thread,main_thread
+
+class PlayerUnavailable(ValueError):pass
+
+def receiver_model():
+    """Read the actual receiver identity, not its CPU architecture."""
+    candidates=[]
+    try:
+        from Components.SystemInfo import BoxInfo
+        candidates.extend(BoxInfo.getItem(key) for key in ("machinebuild","model","boxtype"))
+    except (ImportError,AttributeError,RuntimeError,TypeError):pass
+    for path in ("/proc/stb/info/boxtype","/proc/stb/info/model"):
+        try:candidates.append(Path(path).read_text().strip())
+        except OSError:pass
+    values=[str(v).strip().lower() for v in candidates if v]
+    if any(v in ("dreamone","one") for v in values):return "dreamone"
+    return values[0] if values else ""
+
+def serviceapp_installed():
+    root=Path("/usr/lib/enigma2/python/Plugins/SystemPlugins")
+    return any((d/"serviceapp.so").is_file() and any((d/n).is_file() for n in ("plugin.py","plugin.pyc","plugin.pyo")) for d in (root/"ServiceApp",root/"serviceapp"))
+
+LABELS={4097:'4097 – Systémový prehrávač',5001:'5001 – gstplayer',5002:'5002 – exteplayer3'}
+
+def available_players():
+    result={4097:LABELS[4097]}
+    module=None
+    installed=serviceapp_installed()
+    if current_thread() is main_thread():
+        for name in ('Plugins.SystemPlugins.ServiceApp.serviceapp_client','Plugins.SystemPlugins.serviceapp.serviceapp_client','serviceapp_client'):
+            try:
+                module=import_module(name);break
+            except (ImportError,OSError,RuntimeError):continue
+    for code,attr,binaries in ((5001,'ID_SERVICEGSTPLAYER',('gstplayer','gstplayer_gst-1.0')),(5002,'ID_SERVICEEXTEPLAYER3',('exteplayer3',))):
+        if not any(which(b) for b in binaries):continue
+        registered=False
+        if module is not None:
+            try:registered=int(getattr(module,attr))==code
+            except (TypeError,ValueError,AttributeError):pass
+        if not registered and current_thread() is main_thread():
+            # Small compatibility extension for images not shipping the
+            # old serviceapp_client Python shim, without opening a service.
+            try:
+                from enigma import eServiceCenter,eServiceReference
+                center=eServiceCenter.getInstance()
+                registered=center is not None and center.info(eServiceReference(code,0,'http://127.0.0.1/')) is not None
+            except (ImportError,OSError,RuntimeError,AttributeError,TypeError):pass
+        # Static installed evidence is safe on the metadata worker; never call
+        # Enigma native APIs there. GUI playback checks the chosen type again.
+        if registered or installed:result[code]=LABELS[code]
+    return result
+
+def effective_player(account,kind,media_type=None):
+    code=account.player_live if kind=='live' else (getattr(account,'player_series',None) if kind=='series' else account.player_vod)
+    if code is None:code=account.player_vod
+    choices=available_players()
+    # On Dreambox One the native in-process GStreamer HLS teardown has
+    # twice terminated Enigma2. External ExtEplayer3 works on this receiver.
+    # Do not silently fall back into the known crashing native HLS service.
+    if kind=='live' and media_type=='hls' and receiver_model() in ('dreamone','one'):
+        if code in (5001,5002) and code in choices:return code
+        if 5002 in choices:return 5002
+        raise PlayerUnavailable('HLS na Dreambox One vyžaduje ExtEplayer3 (5002). Vyberte formát TS alebo nainštalujte ServiceApp.')
+    if code not in choices:
+        raise PlayerUnavailable('Vybraný prehrávač nie je dostupný. Vyberte iný prehrávač v nastaveniach IPTV.')
+    return code
+
+def live_player_label(account,choices):
+    if account.player_live==4097 and account.output=="m3u8" and receiver_model() in ("dreamone","one"):
+        return "4097 → 5002 (HLS)" if 5002 in choices else LABELS[4097]+" (HLS nedostupné)"
+    return player_label(account.player_live,choices)
+
+def player_label(code,choices):
+    return LABELS.get(code,LABELS[4097])+(' (nedostupný)' if code not in choices else '')
+
+def next_player(code,choices):
+    vals=tuple(choices)
+    return vals[(vals.index(code)+1)%len(vals)] if code in vals else 4097

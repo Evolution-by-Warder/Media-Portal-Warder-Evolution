@@ -1,0 +1,404 @@
+"""One native Portal controller. User-selected accounts, exact provider catalogues."""
+from pathlib import Path
+from dataclasses import replace
+from threading import RLock
+import hashlib,json,os,tempfile,time
+from .accounts import Accounts,Account,ConfigError,parse_account,clean_title
+from .providers import M3U,Xtream,ProviderError,_http,_origin,account_secrets,contains_secrets
+from ..model import Item,Page,Action,FieldEdit,MediaSource,PlaybackSelection,GuideSnapshot
+from ..iptv_player_settings import available_players,player_label,next_player,effective_player,PlayerUnavailable,live_player_label
+
+MENU=(Item('live','Live TV'),Item('films','Filmy'),Item('series','Seriály'),Item('favourites','Obľúbené'),Item('history','História'),Item('search','Hľadať'),Item('accounts','Správa účtov'),Item('config','Nastavenia'))
+TITLES={'live':'Live TV','films':'Filmy','series':'Seriály','favourites':'Obľúbené','history':'História','search':'Hľadať','accounts':'Správa účtov','config':'Nastavenia'}
+BADGES={'live':'TV','films':'FILM','series':'SER'}
+def stopped(cancel):
+    if cancel.is_set():raise InterruptedError('Zrušené')
+def hashid(*a):return hashlib.sha256(json.dumps(a,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()[:26]
+
+class Library:
+    """Only account and content identifiers, never media URLs or credentials."""
+    def __init__(self,root):self.path=Path(root)/'library.json';self.lock=RLock()
+    def read(self):
+        try:
+            if self.path.is_symlink():raise OSError('Unsafe library')
+            d=json.loads(self.path.read_text())
+            if not isinstance(d,dict):raise ValueError()
+            return {'favourites':dict(d.get('favourites',{})),'history':dict(d.get('history',{}))}
+        except FileNotFoundError:return {'favourites':{},'history':{}}
+        except (OSError,ValueError,TypeError):raise ConfigError('Knižnica IPTV sa nedá načítať.') from None
+    def update(self,section,account,entry,remove=False):
+        with self.lock:
+            data=self.read();rows=list(data[section].get(account,[]));rows=[x for x in rows if x.get('id')!=entry.id]
+            if not remove:rows.insert(0,{'id':entry.id,'kind':entry.kind,'series_id':entry.series_id})
+            data[section][account]=rows
+            with tempfile.NamedTemporaryFile('w',encoding='utf-8',dir=self.path.parent,prefix='.library-',delete=False) as f:
+                p=f.name
+                try:json.dump(data,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno());os.replace(p,self.path)
+                finally:
+                    if os.path.exists(p):os.unlink(p)
+
+class IPTVController:
+    def __init__(self,source,root,fetch=_http):
+        self.source=source;self.root=Path(root);self.book=Accounts(root);self.library=Library(root);self.fetch=fetch
+        self.account=None;self.provider=None;self.closed=False;self.draft=None;self.mapping={};self.groups={};self.account_rows={}
+        self.import_directory=Path('/');self.import_rows={}
+        self.guide_cache={};self.guide_lock=RLock();self.catalog_kind='live';self.account_stamp=None;self.pages={};self.detail_cache={}
+        from .epg import PublicGuide
+        self.public_guide=PublicGuide()
+    def close(self):self.closed=True
+    def _active(self,cancel):
+        stopped(cancel)
+        if self.closed:raise InterruptedError('Modul je zatvorený')
+    def _page(self,id,heading,rows,active='config',status='',replace_current=False):
+        return Page(id,heading,self.account.name if self.account else 'IPTV',MENU,tuple(rows),active,status,replace_current=replace_current)
+    def accounts(self,status=''):
+        self.account_rows={};self.account_stamp=self.book.signature()
+        try:rows=self.book.read()
+        except ConfigError as e:return self._page('iptv:setup','Správa účtov',(Item('import','Importovať účty'),Item('retry','Znovu načítať súbor')),'accounts',str(e),True)
+        result=[]
+        for a in rows:
+            key='account:row:'+a.id;self.account_rows[key]=a.id
+            result.append(Item(key,a.name,'Xtream Codes' if a.mode=='xtream' else 'M3U / M3U8',contexts=('manage',)))
+        result.extend((Item('add-xtream','Pridať Xtream účet'),Item('add-m3u','Pridať M3U / M3U8'),Item('import','Importovať účty'),Item('retry','Znovu načítať súbor')))
+        return self._page('iptv:setup','Správa účtov',result,'accounts',status or str(len(rows))+' účtov',True)
+    @staticmethod
+    def _file_label(value):
+        # The exact filesystem path remains in the private selection mapping;
+        # display only printable labels, never parse a path from the UI text.
+        return ''.join(c for c in str(value) if c.isprintable())[:160] or '—'
+    def browse_import(self,directory=None,cancel=None,status=''):
+        if cancel is not None:self._active(cancel)
+        directory=Path(directory if directory is not None else self.import_directory)
+        if not directory.is_absolute():directory=Path('/')
+        try:
+            # One directory at a time, never read candidate file contents.
+            # Follow normal directory links (notably Dreambox /tmp).
+            entries=[]
+            with os.scandir(directory) as scan:
+                for entry in scan:
+                    if cancel is not None:stopped(cancel)
+                    try:
+                        isdir=entry.is_dir()
+                        if isdir or entry.is_file():entries.append((not isdir,entry.name,Path(entry.path)))
+                    except OSError:continue
+            entries.sort(key=lambda t:(t[0],t[1].casefold(),t[1]))
+        except OSError:
+            if directory!=self.import_directory:
+                return self.browse_import(self.import_directory,cancel,'Priečinok sa nedá otvoriť.')
+            entries=[];status='Priečinok sa nedá otvoriť.'
+        self.import_directory=directory;self.import_rows={}
+        if directory==Path('/'):
+            rows=[Item('portal-file:back','Späť do Správy účtov')]
+        else:
+            rows=[Item('portal-file:back','..','Nadradený priečinok'),Item('portal-file:cancel','Späť do Správy účtov')]
+        for file,name,path in entries:
+            ident='portal-file:'+('file:' if file else 'dir:')+hashid(str(path))
+            self.import_rows[ident]=(file,path)
+            rows.append(Item(ident,self._file_label(name),'Súbor' if file else 'Priečinok',details=(('Cesta',self._file_label(path)),)))
+        return replace(self._page('iptv:setup','Importovať účty',rows,'accounts',status or self._file_label(directory),True),subtitle=self._file_label(directory))
+    def import_selected(self,path,cancel):
+        self._active(cancel)
+        try:
+            # No character-by-character path entry, no connection probes.
+            n=self.book.import_file(str(path));skipped=self.book.last_import_skipped
+            return self.accounts('Importované účty: '+str(n)+((' · nepodporované odkazy: '+str(skipped)) if skipped else ''))
+        except ConfigError as e:return self.browse_import(self.import_directory,cancel,str(e))
+    def _active_account(self):
+        rows=self.book.read()
+        return next((a for a in rows if self.account and a.id==self.account.id),rows[0] if len(rows)==1 else None)
+    def settings(self,status=''):
+        try:active=self._active_account()
+        except ConfigError:active=None
+        if not active:
+            return self._page('iptv:setup','Nastavenia',(Item('no-active-account','Vyberte účet v Správe účtov',enabled=False),),'config',status,True)
+        choices=available_players()
+        from ..portal_locale import tr
+        rows=[Item('current-player:live','Prehrávač Live TV',live_player_label(active,choices)),
+              Item('current-player:vod',tr('Prehrávač')+' – '+tr('Filmy'),player_label(active.player_vod,choices)),
+              Item('current-player:series',tr('Prehrávač')+' – '+tr('Seriály'),player_label(active.player_series if active.player_series is not None else active.player_vod,choices))]
+        if active.mode=='xtream':rows.append(Item('current-output','Formát Live TV',active.output.upper()))
+        return self._page('iptv:setup','Nastavenia',rows,'config',status or 'Účet: '+active.name,True)
+    def account_list_changed(self):return self.book.signature()!=self.account_stamp
+    def open(self,cancel):
+        self._active(cancel);self.book.initialize()
+        try:rows=self.book.read()
+        except ConfigError:return self.accounts()
+        if len(rows)==1:
+            try:return self.select_account(rows[0].id,cancel)
+            except ProviderError as e:return self.accounts(str(e))
+        return self.accounts()
+    def _find(self,ident):
+        match=next((x for x in self.book.read() if x.id==ident),None)
+        if match is None:raise ConfigError('Účet sa už nenachádza v zozname.')
+        return match
+    def select_account(self,ident,cancel):
+        self._active(cancel);account=self._find(ident);self.account=account
+        self.provider=Xtream(account,self.fetch) if account.mode=='xtream' else M3U(account,self.fetch)
+        self.mapping.clear();self.groups.clear();self.guide_cache.clear();self.pages.clear();self.detail_cache.clear()
+        # The first requested section is the actual provider list, no handshake/validation.
+        try:return self.categories('live',cancel)
+        except ProviderError as e:return self.accounts(str(e))
+    def form(self,account=None,mode=None):
+        self.draft=account.row() if account else {'type':mode,'name':'','address':'','username':'','password':''}
+        return self.form_page()
+    def form_page(self,status=''):
+        d=self.draft or {};rows=[Item('field:name','Názov',clean_title(d.get('name'),'Nový účet')),
+          Item('field:address','Adresa servera' if d.get('type')=='xtream' else 'M3U URL alebo cesta','Nastavená' if d.get('address') else 'Zadať')]
+        if d.get('type')=='xtream':rows.extend((Item('field:username','Používateľské meno','Nastavené' if d.get('username') else 'Zadať'),Item('field:password','Heslo','••••••' if d.get('password') else 'Zadať')))
+        rows.append(Item('field:xmltv','XMLTV (voliteľné)','Nastavené' if d.get('xmltv') else 'Automaticky od poskytovateľa'))
+        rows.extend((Item('save','Uložiť'),Item('cancel','Späť')))
+        return self._page('iptv:setup','Úprava účtu' if 'id' in d else 'Nový účet',rows,'accounts',status,True)
+    def _edit_action(self,key):
+        secret=key == 'password'
+        title={'name':'Názov účtu','address':'Adresa servera / playlistu','username':'Používateľské meno','password':'Heslo','import_path':'Cesta k importovanému súboru','xmltv':'XMLTV – URL alebo cesta'}[key]
+        return Action('edit',title,FieldEdit(key,str((self.draft or {}).get(key,'')),secret,8192 if key in ('address','import_path','xmltv') else 150))
+    def edit(self,page,key,value,cancel):
+        self._active(cancel)
+        if key=='import_path':
+            try:
+                n=self.book.import_file(value);skipped=self.book.last_import_skipped
+                return self.accounts('Importované účty: '+str(n)+((' · nepodporované odkazy: '+str(skipped)) if skipped else ''))
+            except ConfigError as e:return self.accounts(str(e))
+        if self.draft is None or key not in ('name','address','username','password','xmltv'):raise ConfigError('Neplatné pole')
+        self.draft[key]=value;return self.form_page()
+    def categories(self,kind,cancel):
+        self._active(cancel);self.catalog_kind=kind
+        if not self.provider:return self.accounts('Najprv vyberte účet.')
+        try:
+            latest=self._find(self.account.id)
+            if latest!=self.account:
+                self.account=latest;self.provider=Xtream(latest,self.fetch) if latest.mode=='xtream' else M3U(latest,self.fetch);self.mapping.clear();self.groups.clear();self.guide_cache.clear();self.pages.clear();self.detail_cache.clear()
+        except ConfigError:return self.accounts('Účet sa zmenil alebo už nie je v zozname.')
+        try:entries=self.provider.catalog(kind,cancel)
+        except ProviderError as e:return self._page('iptv:cat:'+kind,TITLES[kind],(),kind,str(e))
+        grouped={}
+        for entry in entries:grouped.setdefault(entry.group,[]).append(entry)
+        # A single provider group adds no navigation value. Show its complete
+        # catalogue directly, including the empty-catalogue case. For multiple
+        # groups retain only the actual provider structure; the UI previews
+        # the selected group's contents alongside the group list.
+        if len(grouped)<=1:
+            return self.items(kind,entries,TITLES[kind])
+        rows=[]
+        for group,items in grouped.items():
+            ident=('category:' if kind=='live' else 'cat:')+hashid(kind,'group',group);self.groups[ident]=(kind,tuple(items))
+            rows.append(Item(ident,group,str(len(items)) if kind=='live' else TITLES[kind],details=(('Zdroj',self.account.name),('Počet',str(len(items))))))
+        return self._page('iptv:cat:'+kind,TITLES[kind],rows,kind)
+    def _item(self,entry):
+        details=(('Zdroj',self.account.name),('Kategória',entry.group))
+        if entry.kind!='live' and entry.media_format:details+=(('Formát',entry.media_format),)
+        return Item(entry.id,entry.name,entry.description[:160] if entry.kind!='live' else '',BADGES[entry.kind],details=details,contexts=('manage',),description=entry.description if entry.kind!='live' else '')
+    def items(self,kind,entries,heading=None,status='',offset=0):
+        # The native data contract allows 50k rows. The full catalogue remains
+        # navigable; only exceptionally large lists use explicit previous/next
+        # pages, never a hidden item cap.
+        all_rows=tuple(entries);total=len(all_rows);step=49998
+        rows=[]
+        for e in all_rows[offset:offset+step]:
+            self.mapping[e.id]=e;rows.append(self._item(e))
+        current_title=heading or TITLES.get(kind,self.catalog_kind)
+        for label,target in (('Predchádzajúca strana',offset-step),('Ďalšia strana',offset+step)):
+            if 0<=target<total:
+                ident='page:'+hashid(kind,current_title,target,total)
+                self.pages[ident]=(kind,all_rows,current_title,status,target);rows.append(Item(ident,label))
+        if total>step:status=(status+' · ' if status else '')+f'{offset+1}–{min(offset+step,total)} z {total}'
+        active=kind if kind in TITLES else self.catalog_kind
+        return self._page('iptv:items:'+kind,current_title,rows,active,status)
+    def saved(self,kind,cancel):
+        if not self.account or not self.provider:return self.accounts('Najprv vyberte účet.')
+        saved=self.library.read()[kind].get(self.account.id,[]);wanted={x['id']:x for x in saved};found={}
+        for section in dict.fromkeys(x['kind'] for x in saved):
+            try:
+                for e in self.provider.catalog(section,cancel):
+                    if e.id in wanted:found[e.id]=e
+                    if e.series_id and any(x.get('series_id')==e.series_id and x['id'] not in found for x in saved):
+                        for episode in self.provider.series(e,cancel):
+                            if episode.id in wanted:found[episode.id]=episode
+            except ProviderError:continue
+        return self.items(kind,tuple(found[x['id']] for x in saved if x['id'] in found),TITLES[kind])
+    def search(self,page,term,cancel):
+        if not self.provider:return self.accounts('Najprv vyberte účet.')
+        kind=self.catalog_kind
+        entries=self.provider.catalog(kind,cancel);term=term.casefold()
+        return self.items(kind,tuple(e for e in entries if term in e.name.casefold() or term in e.group.casefold()),'Výsledky hľadania')
+    def _guide(self,entry,cancel):
+        with self.guide_lock:
+            old=self.guide_cache.get(entry.id)
+            if old and time.monotonic()-old[0]<60:return old[1]
+            data=self.provider.guide(entry,cancel)
+            now=int(time.time())
+            if not any(x.start<=now<x.stop for x in data) and entry.epg_id and not cancel.is_set():
+                alternate=self.public_guide.guide(entry.epg_id,cancel)
+                if any(x.start<=now<x.stop for x in alternate) or not any(x.stop>now for x in data):
+                    data=alternate
+            self.guide_cache[entry.id]=(time.monotonic(),data);return data
+    def list_programmes(self,page,rows,cancel,include_schedule=True):
+        result={}
+        for item in rows:
+            self._active(cancel);e=self.mapping.get(item.id)
+            if e and e.kind=='live':
+                events=self._guide(e,cancel);v=tuple((g.title,g.start,g.stop) for g in events)
+                if v:result[item.id]=(*v[0],v)
+        return result
+    def _art(self,entry,account,cancel,provider=None):
+        from ..artwork import provider_poster,remote_art
+        secrets=account_secrets(account)
+        def resolve(address):
+            if not address or cancel.is_set():return ''
+            if _origin(account.address) is not None and _origin(account.address)==_origin(address):
+                return remote_art(address,cancel,private=True,fetch=lambda u,limit,stop:_http(u,stop,limit))
+            # Never forward an account credential to a second host, including
+            # credentials embedded by a regular M3U playlist URL.
+            if contains_secrets(address,secrets):return ''
+            return provider_poster(address,cancel,secrets)
+        path=resolve(entry.artwork_url)
+        if path or cancel.is_set():return path
+        if entry.kind=='live' and entry.epg_id and callable(getattr(provider,'artwork',None)):
+            candidates=getattr(provider,'artwork_candidates',provider.artwork)
+            for address in candidates(entry,cancel):
+                if address==entry.artwork_url:continue
+                path=resolve(address)
+                if path or cancel.is_set():return path
+        return ''
+    def row_logos(self,page,items,stop,emit=None):
+        """Actual provider logos for the visible TV rows only, streamed into the list."""
+        from concurrent.futures import ThreadPoolExecutor,as_completed
+        self._active(stop);account=self.account;provider=self.provider
+        entries=tuple((item.id,self.mapping[item.id]) for item in items
+                      if item.badge=='TV' and item.id in self.mapping
+                      and self.mapping[item.id].kind=='live'
+                      and (self.mapping[item.id].artwork_url or self.mapping[item.id].epg_id))
+        def resolve(pair):
+            ident,entry=pair
+            if stop.is_set():return ident,''
+            return ident,self._art(entry,account,stop,provider)
+        result={}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures=[pool.submit(resolve,pair) for pair in entries]
+            for f in as_completed(futures):
+                ident,path=f.result()
+                if path and not stop.is_set():
+                    result[ident]=path
+                    if callable(emit):emit(ident,path)
+        return result
+    def preview_row(self,page,item,cancel):
+        self._active(cancel);entry=self.mapping.get(item.id)
+        if not entry:return item
+        # The original list shows exact provider plots. Enrich only the
+        # selected title, on the existing asynchronous preview worker.
+        if entry.kind!='live' and (not entry.description or not entry.artwork_url):
+            account_id=self.account.id;key=(account_id,entry.id)
+            cached=self.detail_cache.get(key)
+            if cached is not None:entry=cached
+            elif callable(getattr(self.provider,'details',None)):
+                try:entry=self.provider.details(entry,cancel);self._active(cancel);self.detail_cache[key]=entry
+                except ProviderError:pass
+                except (KeyError,TypeError,AttributeError):pass
+        self._active(cancel)
+        art=self._art(entry,self.account,cancel,self.provider) if entry.artwork_url or (entry.kind=='live' and entry.epg_id) else ''
+        fresh=self._item(entry) if entry.kind!='live' else item
+        return replace(fresh,artwork=art or item.artwork)
+    def _action(self,entry,cancel):
+        self._active(cancel)
+        if not entry.address:raise ProviderError('Server neposkytol prehrávací odkaz ani formát súboru.')
+        from urllib.parse import urlsplit
+        kind='vod' if entry.kind in ('films','series') else 'hls' if urlsplit(entry.address).path.lower().endswith('.m3u8') else 'ts'
+        account=self.account;account_id=account.id;provider=self.provider
+        # The actual selected stream goes straight into native playback.
+        def guide(stop):
+            now=int(time.time());events=self._guide(entry,stop)
+            current=next((x for x in events if x.start<=now<x.stop),None);following=next((x for x in events if x.start>now),None)
+            return GuideSnapshot(current,following)
+        try:service_type=effective_player(account,entry.kind,kind)
+        except PlayerUnavailable as exc:raise ProviderError(str(exc)) from None
+        return Action('play',entry.name,MediaSource(entry.address,kind,user_supplied=True,service_type=service_type,
+             epg_loader=guide if entry.kind=='live' else None,artwork_loader=(lambda stop:self._art(entry,account,stop,provider)) if entry.artwork_url or (entry.kind=='live' and entry.epg_id) else None,on_confirmed=lambda:self.library.update('history',account_id,entry)))
+    def play(self,page,item,cancel):
+        entry=self.mapping[item.id]
+        if not entry.address and entry.series_id and entry.id.startswith('series:'):
+            return self.items('series',self.provider.series(entry,cancel),entry.name)
+        rows=tuple(r for r in page.rows if r.enabled and r.id in self.mapping and self.mapping[r.id].address)
+        snapshot={r.id:self.mapping[r.id] for r in rows}
+        def load(id,stop):return self._action(snapshot[id],stop)
+        def guide(id,stop):return self._guide(snapshot[id],stop) if snapshot[id].kind=='live' else ()
+        account=self.account;provider=self.provider
+        def art(id,stop):return self._art(snapshot[id],account,stop,provider)
+        a=self._action(entry,cancel)
+        return replace(a,selection=PlaybackSelection(page.heading,rows,item.id,load,guide,artwork=art))
+    def menu_options(self,page,item):
+        if item and item.id in self.account_rows:
+            return (Item('iptv-edit-account','Upraviť účet'),Item('iptv-delete-account','Odstrániť účet'))
+        if item and item.id in self.mapping:
+            return (Item('iptv-favourite','Pridať k obľúbeným'),Item('iptv-remove-favourite','Odstrániť z obľúbených'))
+        return ()
+    def perform(self,page,item,key,cancel):
+        self._active(cancel)
+        if key=='iptv-edit-account':return self.form(self._find(self.account_rows[item.id]))
+        if key=='iptv-delete-account':
+            from ..model import DeleteIPTVAccount
+            return Action('delete_iptv_account',item.title,DeleteIPTVAccount(self.account_rows[item.id]))
+        e=self.mapping[item.id]
+        if key in ('iptv-favourite','iptv-remove-favourite'):
+            self.library.update('favourites',self.account.id,e,remove=key=='iptv-remove-favourite')
+            if page.active_menu=='favourites':return self.saved('favourites',cancel)
+            return replace(page,status='Uložené' if key=='iptv-favourite' else 'Odstránené',replace_current=True)
+        return page
+    def delete_account(self,ident,cancel):
+        self._active(cancel);self.book.remove(ident)
+        if self.account and self.account.id==ident:self.account=self.provider=None
+        return self.accounts('Účet odstránený.')
+    def request(self,page,item,origin,cancel):
+        self._active(cancel);key=item.id
+        try:
+            if origin=='menu':
+                if key=='config':return self.settings()
+                if key=='accounts':return self.accounts()
+                if key in ('live','films','series'):return self.categories(key,cancel)
+                if key in ('favourites','history'):return self.saved(key,cancel)
+                if key=='search':return Action('search','Hľadať v IPTV')
+            if key=='add-xtream':return self.form(mode='xtream')
+            if key=='add-m3u':return self.form(mode='m3u')
+            if key in ('retry','cancel'):return self.accounts()
+            if key=='import':return self.browse_import(Path('/'),cancel)
+            if key=='portal-file:cancel':return self.accounts()
+            if key=='portal-file:back':
+                if self.import_directory==Path('/'):return self.accounts()
+                return self.browse_import(self.import_directory.parent,cancel)
+            if key in self.import_rows:
+                file,path=self.import_rows[key]
+                return self.import_selected(path,cancel) if file else self.browse_import(path,cancel)
+            if key.startswith('current-player:') or key=='current-output':
+                active=self._active_account()
+                if active is None:return self.settings()
+                # Both options preserve the account record and affect only
+                # subsequent playback. No connection is opened during editing.
+                if key=='current-output':
+                    if active.mode!='xtream':return self.settings()
+                    updated=replace(active,output='ts' if active.output=='m3u8' else 'm3u8')
+                else:
+                    field='player_'+key.split(':',1)[1]
+                    if field not in ('player_live','player_vod','player_series'):return page
+                    current=getattr(active,field)
+                    if current is None:current=active.player_vod
+                    choice=next_player(current,available_players())
+                    updated=replace(active,**{field:choice})
+                self.book.put(updated)
+                if self.account and self.account.id==updated.id and replace(self.account,player_live=updated.player_live,player_vod=updated.player_vod,player_series=updated.player_series)==updated:self.account=updated
+                # Changed output is re-read by categories() before building streams.
+                return self.settings('Nastavenie uložené')
+            if key.startswith('field:'):return self._edit_action(key[6:])
+            if key=='save':
+                try:
+                    updated=parse_account(self.draft);self.book.put(updated);self.draft=None
+                    if self.account and self.account.id==updated.id and (self.account.address,self.account.username,self.account.password,self.account.output,self.account.xmltv)==(updated.address,updated.username,updated.password,updated.output,updated.xmltv):self.account=updated
+                    return self.accounts('Účet uložený.')
+                except ConfigError as e:return self.form_page(str(e))
+            if key in self.account_rows:return self.select_account(self.account_rows[key],cancel)
+            if key in self.groups:
+                kind,entries=self.groups[key];return self.items(kind,entries,item.title)
+            if key in self.pages:
+                kind,entries,title,status,offset=self.pages[key];return replace(self.items(kind,entries,title,status,offset),replace_current=True)
+            if key in self.mapping:return self.play(page,item,cancel)
+        except (ProviderError,ConfigError) as e:
+            return replace(page,status=str(e),replace_current=True)
+        return page
