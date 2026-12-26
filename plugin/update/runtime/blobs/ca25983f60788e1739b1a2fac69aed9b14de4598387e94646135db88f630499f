@@ -1,0 +1,236 @@
+"""Reviewed provider metadata ingestion; never requests a playable media URL.
+The publisher retains the exact approved transport in the existing World TV row.
+The runtime only enriches existing independently reviewed station identities.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from threading import RLock
+from time import time
+from urllib.parse import urlsplit
+import json,re
+from .preview_hls import checked_url,PublicFetch
+from . import epg_country
+
+LIMIT=4*1024*1024
+HEX=re.compile(r'[a-f0-9]{64}\Z')
+ATTR=re.compile(r'([\w-]+)="([^"\r\n]*)"')
+ID=re.compile(r'[a-z0-9][a-z0-9:_.-]{0,119}\Z')
+TTL=12*3600
+RETRY=60
+
+def digest(text):return sha256(text.encode('utf-8')).hexdigest()
+def text(value,limit):
+    value=str(value or '').strip()
+    return value if len(value)<=limit and all(c.isprintable() for c in value) else ''
+def address(url):
+    # Provider metadata requests only. No account, query/session fields or redirects.
+    p=checked_url(url)
+    if p.query or p.fragment or p.username or p.password:raise ValueError('Provider metadata address not static')
+    return url
+
+def safe_url(url):
+    try:
+        p=urlsplit(url)
+        if p.scheme not in ('http','https') or not p.hostname or p.username or p.password or p.fragment or len(url)>2048 or any(ord(c)<=32 for c in url):return False
+        return True
+    except (ValueError,TypeError):return False
+
+def delimiter(line):
+    quote=False
+    for i,c in enumerate(line):
+        if c=='"':quote=not quote
+        elif c==',' and not quote:return i
+    return -1
+
+@dataclass(frozen=True)
+class Entry:
+    id:str
+    name:str
+    group:str
+    logo:str
+    number:str
+    url:str
+
+def parse_m3u(raw):
+    """Return exact upstream URL bytes as text; no guessed URLs or auth rewriting."""
+    if not isinstance(raw,bytes) or not 0<len(raw)<=LIMIT:raise ValueError('Invalid provider catalogue size')
+    lines=raw.decode('utf-8-sig').splitlines()
+    if not lines or not lines[0].strip().startswith('#EXTM3U'):raise ValueError('Not an extended M3U catalogue')
+    header=dict(ATTR.findall(lines[0]));guides=tuple(dict.fromkeys(u.strip() for k in ('url-tvg','x-tvg-url','tvg-url') for u in header.get(k,'').split(',') if u.strip()))
+    rows=[];pending=None
+    for line in lines[1:]:
+        line=line.strip()
+        if line.startswith('#EXTINF:'):
+            index=delimiter(line);pending=None
+            if index<0:continue
+            attrs=dict(ATTR.findall(line[:index]));ident=text(attrs.get('tvg-id'),160);name=text(line[index+1:] or attrs.get('tvg-name'),120)
+            if ident and name:pending=(ident,name,text(attrs.get('group-title'),120),text(attrs.get('tvg-logo'),2048),text(attrs.get('tvg-chno') or attrs.get('channel-number'),20))
+        elif line and not line.startswith('#'):
+            if pending and safe_url(line) and len(rows)<30000:rows.append(Entry(*pending,line))
+            pending=None
+    return guides,tuple(rows)
+
+@dataclass(frozen=True)
+class Approved:
+    id:str
+    country:str
+    tvg_id:str
+    stream_sha256:str
+    logo_sha256:str=''
+    language:str=''
+    language_code:str=''
+
+@dataclass(frozen=True)
+class Spec:
+    key:str
+    market:str
+    url:str
+    guide:str
+    approved:tuple
+
+
+def specs(value):
+    """Optional publisher-controlled descriptor; absent/invalid leaves base catalogue untouched."""
+    if not isinstance(value,dict) or value.get('schema')!=1 or not isinstance(value.get('sources'),list) or len(value['sources'])>24:return ()
+    out=[];seen=set();station_seen=set()
+    for s in value['sources']:
+        try:
+            key=text(s['key'],40);market=text(s['market'],24);url=address(s['catalogue']);guide=address(s['guide']) if s.get('guide') else ''
+            if not ID.fullmatch(key) or not market or key in seen:raise ValueError('Invalid provider key')
+            approved=[]
+            for row in s['stations']:
+                a=Approved(text(row['id'],120),text(row['country'],40),text(row['tvg_id'],160),row['stream_sha256'],row.get('logo_sha256',''),text(row.get('language'),40),text(row.get('language_code'),6))
+                if not ID.fullmatch(a.id) or not a.country or not a.tvg_id or not HEX.fullmatch(a.stream_sha256) or a.logo_sha256 and not HEX.fullmatch(a.logo_sha256) or (a.id,a.country) in station_seen:raise ValueError('Invalid reviewed station')
+                approved.append(a);station_seen.add((a.id,a.country))
+                if len(station_seen)>30000:raise ValueError('Too many reviewed station references')
+            if not approved:continue
+            seen.add(key);out.append(Spec(key,market,url,guide,tuple(approved)))
+        except (ValueError,TypeError,KeyError,AttributeError):return ()
+    return tuple(out)
+
+
+def selected(spec,raw):
+    guides,rows=parse_m3u(raw);by={}
+    for entry in rows:by.setdefault(entry.id,[]).append(entry)
+    result={}
+    for a in spec.approved:
+        matches=[e for e in by.get(a.tvg_id,()) if digest(e.url)==a.stream_sha256]
+        if len(set(matches))!=1:continue
+        e=matches[0];logo=''
+        if a.logo_sha256 and digest(e.logo)==a.logo_sha256:
+            try:logo=address(e.logo)
+            except (ValueError,TypeError):pass
+        result[a.id]={'tvg_id':a.tvg_id,'country':a.country,'logo':logo,'guide':spec.guide if spec.guide in guides else '', 'name':e.name,'group':e.group,'number':e.number}
+    return result
+
+def approved_transport(spec,raw):
+    """Offline publisher entry: original transport URL and metadata only for reviewed IDs.
+    New/rotated routes remain candidates, never automatically activated.
+    """
+    guides,rows=parse_m3u(raw);meta=selected(spec,raw)
+    by={(e.id,digest(e.url)):e for e in rows}
+    return tuple((a,by[(a.tvg_id,a.stream_sha256)],meta[a.id]) for a in spec.approved if a.id in meta)
+
+def generate_rows(spec,raw,existing,remaining):
+    """Publisher-only exact reviewed candidate generation, retaining old rows/defaults.
+    Caller uses the existing shard writer and signs/publishes after review.
+    """
+    from .countries import decode_row
+    from .media_sources import sources
+    byid={r[0] for r in existing};urls={u for r in existing for _,u in sources(r)}
+    result=[]
+    for approved,entry,meta in approved_transport(spec,raw):
+        if approved.id in byid or entry.url in urls:continue
+        parsed=urlsplit(entry.url);path=parsed.path.lower()
+        # Never publish authenticated/opaque session parameters or reinterpret the URL.
+        if parsed.query or any(x in path for x in ('/drm/','_drm/','widevine')):continue
+        kind='hls' if path.endswith('.m3u8') else 'ts' if path.endswith('.ts') else 'mp4' if path.endswith('.mp4') else None
+        if kind is None:continue
+        row=[approved.id,entry.name,None,{'country':approved.country,'provider':spec.key,'category':entry.group[:40] or 'Všeobecné','badge':'TV',**({'language':approved.language} if approved.language else {}),**({'language_code':approved.language_code} if approved.language_code else {}),'media_sources':[[kind,entry.url]]}]
+        try:decode_row(row,approved.country)
+        except (ValueError,TypeError):continue
+        if len(result)>=remaining:raise ValueError('Provider batch exceeds native catalogue capacity')
+        result.append(row);byid.add(approved.id);urls.add(entry.url)
+    return tuple(result)
+
+def fetch_metadata(url,limit,stop):
+    address(url)
+    return PublicFetch(redirects=False,budget=8,url_allowed=lambda value:value==url,accept='application/x-mpegurl,application/xml,application/gzip,text/plain')(url,limit,stop)
+
+class ProviderMetadata:
+    def __init__(self,value,cache,write,fetch=fetch_metadata,clock=time):
+        self.specs=specs(value);self.cache=Path(cache);self.write=write;self.fetch=fetch;self.clock=clock;self.lock=RLock();self.data={};self.after={};self.guides={};self.guide_after={}
+        self.lookup={(a.id,a.country):(s,a) for s in self.specs for a in s.approved}
+    def has(self,row):return not row[3].get('camera') and (row[0],row[3].get('country')) in self.lookup
+    def _key(self,s):return digest(json.dumps([s.key,s.market,s.url,s.guide,[(a.id,a.country,a.tvg_id,a.stream_sha256,a.logo_sha256,a.language,a.language_code) for a in s.approved]],ensure_ascii=False))
+    def _load(self,s):
+        key=self._key(s)
+        if key in self.data:return key
+        try:
+            p=self.cache/(key+'.json')
+            with p.open('rb') as f:raw=f.read(LIMIT+1)
+            if len(raw)>LIMIT:raise ValueError('Oversize cache')
+            obj=json.loads(raw);data=obj['rows'];approved={a.id:a for a in s.approved};valid={}
+            for ident,m in data.items():
+                a=approved.get(ident)
+                if not a or m.get('country')!=a.country or m.get('tvg_id')!=a.tvg_id:continue
+                if m.get('logo') and (not a.logo_sha256 or digest(m['logo'])!=a.logo_sha256):continue
+                if m.get('guide') and m['guide']!=s.guide:continue
+                valid[ident]=m
+            self.data[key]=valid;self.after[key]=min(float(obj['time'])+TTL,self.clock()+TTL)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):self.data[key]={};self.after[key]=0
+        return key
+    def metadata(self,row,stop,refresh=True):
+        pair=self.lookup.get((row[0],row[3].get('country')))
+        if row[3].get('camera') or not pair:return None
+        s,a=pair
+        with self.lock:
+            key=self._load(s)
+            if refresh and self.clock()>=self.after.get(key,0):
+                if stop.is_set():raise InterruptedError()
+                try:
+                    fresh=selected(s,self.fetch(s.url,LIMIT,stop))
+                    # No valid approved route? Keep last-good metadata; never rewrite transport.
+                    if fresh:
+                        old=self.data[key];self.data[key]={**old,**fresh};self.after[key]=self.clock()+TTL
+                        try:self.write(self.cache/(key+'.json'),json.dumps({'time':self.clock(),'rows':self.data[key]},ensure_ascii=False).encode())
+                        except OSError:pass
+                    else:self.after[key]=self.clock()+RETRY
+                except (OSError,ValueError,TypeError):self.after[key]=self.clock()+RETRY
+            if stop.is_set():raise InterruptedError()
+            return self.data[key].get(a.id)
+    def logo(self,row,stop):
+        value=self.metadata(row,stop)
+        return value.get('logo','') if value else ''
+    def peek_events(self,row):
+        # Called from actual playback preparation. Never queue behind metadata network I/O.
+        pair=self.lookup.get((row[0],row[3].get('country')))
+        if not pair or not self.lock.acquire(False):return ()
+        try:
+            spec,a=pair;value=self.data.get(self._key(spec),{}).get(a.id)
+            if not value or not value.get('guide'):return ()
+            now=int(self.clock());return tuple(e for e in self.guides.get(value['guide'],{}).get(a.tvg_id,()) if e[1]>now)
+        finally:self.lock.release()
+    def events(self,row,stop,refresh=True):
+        value=self.metadata(row,stop,refresh)
+        if not value or not value.get('guide'):return ()
+        guide=value['guide'];ident=value['tvg_id']
+        with self.lock:
+            if refresh and self.clock()>=self.guide_after.get(guide,0):
+                if stop.is_set():raise InterruptedError()
+                try:
+                    raw=self.fetch(guide,epg_country.COMPRESSED,stop)
+                    import gzip
+                    if not raw.startswith(b'\x1f\x8b'):raw=gzip.compress(raw)
+                    wanted={a.tvg_id for s in self.specs if s.guide==guide for a in s.approved}
+                    values=epg_country.programmes(raw,int(self.clock()),wanted)
+                    if values:
+                        self.guides.pop(guide,None);self.guides[guide]=values
+                        while len(self.guides)>3:
+                            oldest=next(iter(self.guides));self.guides.pop(oldest);self.guide_after.pop(oldest,None)
+                        self.guide_after[guide]=self.clock()+21600
+                    else:self.guide_after[guide]=self.clock()+RETRY
+                except (OSError,ValueError,TypeError):self.guide_after[guide]=self.clock()+RETRY
+            if stop.is_set():raise InterruptedError()
+            now=int(self.clock());return tuple(e for e in self.guides.get(guide,{}).get(ident,()) if e[1]>now)

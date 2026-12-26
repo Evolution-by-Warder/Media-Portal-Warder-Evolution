@@ -1,0 +1,592 @@
+"""World TV: native portal controller over the pinned Warder Live TV catalogue.
+No GUI or external plugin dependency. No network activity until this source opens.
+"""
+from pathlib import Path
+import re
+from collections import Counter
+from hashlib import sha256
+from threading import Event,Lock
+from time import monotonic
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler
+from .model import Source, Item, Page, Action, MediaSource, GuideEntry, GuideSnapshot, PlaybackSelection, WorldPlaybackRequest
+from .worldtv_vendor import catalogue, camera_catalogue, countries, media_sources, search_index
+from .worldtv_vendor.hls_session import TV_SESSION_FLAG
+from .worldtv_vendor.model import details as catalog_details
+from . import worldtv_camera_compat
+from .worldtv_library import Library,Saved,saved
+
+OFFICIAL=catalogue.DEFAULT_SOURCE
+MANIFEST_LIMIT=catalogue.LIMIT
+from .portal_paths import ROOT
+DEFAULT_CACHE=ROOT/'worldtv'
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):return None
+
+def public_data(url,limit):
+    p=urlsplit(url)
+    if p.scheme!='https' or p.hostname!='raw.githubusercontent.com' or p.port not in (443,None) or p.username or p.password or p.fragment or not p.path.startswith('/Evolution-by-Warder/Warder-Live-TV-Data/'):
+        raise ValueError('Invalid World TV data address')
+    with build_opener(NoRedirect()).open(url,timeout=8) as response:
+        raw=response.read(limit+1)
+    if len(raw)>limit:raise ValueError('World TV data too large')
+    return raw
+
+def _check(cancel):
+    if cancel.is_set():raise InterruptedError('Cancelled')
+
+def _field(val):
+    # Never render an address or provider token as a label.
+    value=str(val or '')
+    if '://' in value or '@' in value and '?' in value:return '—'
+    return ''.join(ch for ch in value if ch.isprintable())[:160]
+
+def _language_code(row):
+    # Use the same authoritative metadata rule as the standalone Warder Live
+    # TV catalogue. Never infer audio language from the broadcaster's country.
+    if row[3].get('camera'):return ''
+    value=catalog_details(row)[5]
+    code=value.strip().upper() if isinstance(value,str) else ''
+    return code if len(code)<=6 and code not in ('UND','UNK','XX','ZZ') and re.fullmatch(r'[A-Z]{2,3}(?:[-/+ ][A-Z]{2,3})?|MULTI',code) else ''
+
+def resolve(row,cancel):
+    """Reuse shipped resolvers, without launching a separate screen or proxy."""
+    _check(cancel)
+    key,name,url,m=row
+    from .worldtv_vendor import partner_stations,stvr,ct_live,noe_live,wpt_live,ta3_live,nova_live,joj_live,prima_live,seznam_live,youtube_live,camera_live_sources,kosice_reports
+    # Stateful HLS/local proxy/MJPEG/reports need typed player support not yet provided.
+    if m.get(TV_SESSION_FLAG) or m.get('player_page') or m.get('camera_page') or kosice_reports.is_kosice(row) or seznam_live.is_seznam(row):
+        raise ValueError('This source requires its dedicated playback adapter')
+    typed=None
+    if m.get('partner_source'):
+        choices=partner_stations.station_sources(row)
+        ids=tuple(choices)
+        # Existing function returns string IDs; preserve ordered source choice.
+        preferred=m.get('partner_preferred')
+        if preferred in ids:ids=(preferred,)+tuple(x for x in ids if x!=preferred)
+        resolved=partner_stations.resolve_station_choices(ids,cancel)
+        if not resolved:raise ValueError('Provider returned no source')
+        url=resolved[0][1];typed='hls'
+    elif m.get('ct_id'):
+        url=ct_live.resolve_ct_playback(m['ct_id'],cancel)
+        typed='hls' if isinstance(url,ct_live.CtRightsSlate) or urlsplit(url).path.endswith('.m3u8') or ct_live.ct_stream_format(m['ct_id'])=='hls' else None
+    elif m.get('stvr_id') is not None:
+        url=stvr.resolve_stream(m['stvr_id'],cancel,allow_placeholder=True);typed='video' if isinstance(url,stvr.StvrPlaceholder) else 'hls'
+    elif key=='web:ta3':url=ta3_live.resolve_stream(cancel);typed='hls'
+    elif nova_live.is_tn_live(row):url=nova_live.resolve_stream(cancel);typed='hls'
+    elif joj_live.is_joj_live(row):url=joj_live.resolve_stream(cancel,allow_finite=True);typed='hls'
+    elif prima_live.is_prima_live(row):url=prima_live.resolve_stream(cancel,allow_finite=True);typed='hls'
+    elif m.get('youtube_page'):
+        url=youtube_live.resolve_stream(m['youtube_page'],cancel,expected=youtube_live.youtube_expected(row));typed='hls'
+    elif key in noe_live.CHANNELS:url=noe_live.resolve_noe(key,cancel);typed='hls'
+    elif key==wpt_live.WPT_ID:url=wpt_live.resolve_wpt(cancel);typed='hls'
+    elif url is None and m.get('media_sources'):
+        for candidate in media_sources.resolved_public(row,cancel):
+            found=next((k for k,u in media_sources.sources(row) if u==candidate),None)
+            if found in ('hls','ts','mp4','dash'):
+                url=candidate;typed={'hls':'hls','ts':'ts','mp4':'video','dash':'video'}[found];break
+    if not url:raise ValueError('No supported source')
+    _check(cancel)
+    # All media addresses pass the original explicit-public endpoint guard.
+    p=media_sources.media_url(url)
+    # The playback adapter verifies the selected public destination once;
+    # no repeat DNS query before opening the native player.
+    _check(cancel)
+    kind=typed or ('hls' if p.path.lower().endswith('.m3u8') else 'video')
+    return MediaSource(url,kind,public=True)
+
+class WorldTVController:
+    def __init__(self,source,cache=DEFAULT_CACHE,fetch=public_data,resolver=resolve,baseline=None,section=None):
+        self.source=source;self.cache=Path(cache);self.fetch=fetch;self.resolver=resolver
+        self.module_section=section or ('camera' if source.module=='webcam' else 'tv')
+        if self.module_section not in ('tv','camera'):raise ValueError('Unknown World TV module section')
+        self.module_name='Webkamery' if self.module_section=='camera' else 'World TV'
+        self.search_title='Hľadať webkamery' if self.module_section=='camera' else 'Hľadať vo World TV'
+        self.baseline=baseline;self.hints={};self.page_categories={};self._epg=None;self._list_epg=None;self._provider=None;self.docs={};self.raw=None;self.closed=False;self.section=self.module_section;self.country=None;self.row_map={};self.page_rows={};self.page_country={};self.source_pages={};self.saved_pages={};self.page_refs={};self.library=Library(self.cache)
+    def _active(self,cancel):
+        _check(cancel)
+        if self.closed:raise InterruptedError('Closed')
+    def _load_bytes(self,file,url,limit,cancel,validate):
+        self._active(cancel)
+        try:
+            raw=self.fetch(url,limit);self._active(cancel);value=validate(raw)
+        except (OSError,ValueError,TypeError):
+            raw=countries.bounded(self.cache/file,limit)
+            if raw is None and self.baseline is not None:raw=countries.bounded(Path(self.baseline)/file,limit)
+            try:
+                if raw is None:raise ValueError('No cached catalogue')
+                value=validate(raw)
+            except (OSError,ValueError,TypeError):
+                snapshots={('catalog.json',OFFICIAL):'catalogue_snapshot_v1.json',('camera-catalog.json',camera_catalogue.URL):'camera_snapshot_v1.json'}
+                name=snapshots.get((file,url))
+                if not name:raise
+                raw=countries.bounded(Path(__file__).parent/'worldtv_vendor'/name,limit)
+                if raw is None:raise
+                value=validate(raw)
+            self._active(cancel)
+            return raw,value
+        # The standalone directory is never used. Optional cache failure doesn't stop playback.
+        try:catalogue._atomic_write(self.cache/file,raw)
+        except OSError:pass
+        return raw,value
+    def _document(self,raw,local=()):
+        return countries.CountryCatalogue(raw,OFFICIAL,self.cache/'catalogue-countries',local,self.fetch,catalogue._atomic_write,official_sources=True)
+    def _provider_metadata(self):
+        if self.module_section!='tv' or self._provider is not None or not self.raw:return self._provider
+        import json
+        from .worldtv_vendor.provider_catalogue import ProviderMetadata
+        try:self._provider=ProviderMetadata(json.loads(self.raw).get('provider_catalogues'),self.cache/'provider-metadata',catalogue._atomic_write)
+        except (ValueError,TypeError):return None
+        return self._provider
+    def open(self,cancel):
+        self.raw,doc=self._load_bytes('catalog.json',OFFICIAL,MANIFEST_LIMIT,cancel,self._document)
+        self.docs['tv']=doc
+        return self._countries(self.module_section,cancel)
+    def _ensure_section(self,section):
+        if section!=self.module_section:raise ValueError('Item belongs to another Portal module')
+    def _doc(self,section,cancel):
+        self._ensure_section(section)
+        if section not in self.docs:
+            # Independent overlay lazy loaded only for cameras; failure/invalid content
+            # never damages the base TV manifest or disables base cameras.
+            try:_,local=self._load_bytes('camera-catalog.json',camera_catalogue.URL,camera_catalogue.MAX_BYTES,cancel,worldtv_camera_compat.decode)
+            except (OSError,ValueError,TypeError):local=()
+            # Exact catalogue generation metadata prevents double-counting
+            # old player/local rows which are already in the current base.
+            base=self.docs.get('tv')
+            try:base_hints=search_index.read_catalogue_hints(base,section) if base is not None else None
+            except (OSError,ValueError,TypeError,AttributeError):base_hints=None
+            self._active(cancel)
+            base_ids={r[0] for r in base_hints} if base_hints is not None else ()
+            local=worldtv_camera_compat.combined_rows(local,base_ids,portal_home=self.cache)
+            self.docs[section]=self._document(self.raw,local)
+        self._active(cancel)
+        return self.docs[section]
+    def _nav(self):
+        if self.module_section=='camera':
+            rows=(Item('all_camera','Všetky kamery'),Item('fav_camera','Obľúbené'),Item('cameras','Krajiny'),Item('cat_camera','Kategórie'),Item('hist_camera','História'))
+        else:
+            rows=(Item('all_tv','Všetky stanice'),Item('fav_tv','Obľúbené'),Item('tv','Krajiny'),Item('cat_tv','Kategórie'),Item('hist_tv','História'))
+        return rows+(Item('search','Hľadať'),Item('world-settings','Nastavenia'))
+    def _settings_page(self,status=None):
+        from .iptv_player_settings import available_players,player_label
+        choices=available_players()
+        player=player_label(self.library.player(self.module_section),choices)
+        return Page('world:settings','Nastavenia',self.module_name,self._nav(),(
+            Item('world-settings:player','Prehrávač',player),
+            Item('world-settings:refresh','Znovu načítať katalóg','Webkamery' if self.module_section=='camera' else 'TV stanice'),
+        ),'world-settings',status or 'Nastavenia '+self.module_name,replace_current=True)
+    def _section(self,page):
+        return self.module_section
+    @staticmethod
+    def _count_label(count,section):
+        units=('kamera','kamery','kamier') if section=='camera' else ('stanica','stanice','staníc')
+        return str(count)+' '+units[0 if count==1 else 1 if 2<=count<=4 else 2]
+    @staticmethod
+    def _category(row):
+        label=_field(catalog_details(row)[3]) or 'Nezaradené'
+        if row[3].get('camera'):return label
+        return {'News':'Správy','Spravodajstvo':'Správy','Dokumentárne':'Dokumenty','Occasional broadcasts':'Príležitostné vysielanie'}.get(label,label)
+    def _hints(self,section,cancel):
+        self._active(cancel)
+        if section not in self.hints:
+            doc=self._doc(section,cancel)
+            rows=search_index.read_catalogue_hints(doc,section)
+            self._active(cancel)
+            if rows is None or len(rows)!=sum(doc.counts(section).values()):raise ValueError('Úplný index nie je dostupný')
+            self.hints[section]=tuple(rows)
+        return self.hints[section]
+    def _categories(self,section,cancel):
+        self._ensure_section(section)
+        self.section=section;self.country=None;self.row_map={}
+        active='cat_camera' if section=='camera' else 'cat_tv'
+        try:counts=Counter(self._category(r) for r in self._hints(section,cancel))
+        except (OSError,ValueError,TypeError):
+            self._active(cancel);return Page('world:categories:'+section,'Kategórie',self.module_name,self._nav(),(),active,'Index kategórií nie je dostupný')
+        self._active(cancel)
+        rows=tuple(Item('category:'+sha256(n.encode()).hexdigest()[:20],n,self._count_label(counts[n],section)) for n in sorted(counts,key=lambda x:(x=='Nezaradené',x.casefold())))
+        return Page('world:categories:'+section,'Kategórie',self.module_name,self._nav(),rows,active,'Vyberte kategóriu')
+    def _all(self,section,cancel):
+        self._ensure_section(section)
+        active='all_camera' if section=='camera' else 'all_tv';heading='Všetky kamery' if section=='camera' else 'Všetky stanice'
+        self.section=section;self.country=None
+        try:rows=self._hints(section,cancel)
+        except (OSError,ValueError,TypeError):
+            self._active(cancel);return Page('world:all:'+section,heading,self.module_name,self._nav(),(),active,'Úplný index nie je dostupný')
+        return self._items(countries.sort_rows(rows),heading,section,active=active,metadata=True)
+    def _material_row(self,row,cancel):
+        # Hint rows contain identities, never a playable source URL. Only the
+        # selected exact station is resolved from its verified country shard.
+        country=row[3].get('search_shard')
+        if not country:return row
+        record=saved(row);doc=self._doc(record.section,cancel)
+        matches=[r for r in doc.scope(country,record.section) if r[0]==record.id and saved(r).key==record.key]
+        self._active(cancel)
+        if len(matches)!=1:raise ValueError('Stanica sa nezhoduje s indexom')
+        return matches[0]
+    def _countries(self,section,cancel):
+        self._ensure_section(section)
+        doc=self._doc(section,cancel);self.section=section;self.country=None;self.row_map={}
+        counts=doc.counts(section)
+        self.country_map={ 'country:'+sha256(n.encode()).hexdigest()[:20]:n for n in counts}
+        pinned={'slovensko':0,'slovakia':0,'česko':1,'čechy':1,'czechia':1,'czech republic':1}
+        rows=tuple(Item(k,_field(n) or 'Ostatné',str(counts[n])+(' kamera' if counts[n]==1 else ' kamery' if 2<=counts[n]<=4 else ' kamier') if section=='camera' else str(counts[n])+(' stanica' if counts[n]==1 else ' stanice' if 2<=counts[n]<=4 else ' staníc'),'CAM' if section=='camera' else 'TV') for k,n in sorted(self.country_map.items(),key=lambda x:(pinned.get(x[1].casefold(),2),x[1].casefold())))
+        return Page('world:countries:'+section,'Krajiny',self.module_name,self._nav(),rows,'cameras' if section=='camera' else 'tv','Vyberte krajinu')
+    def _country_hints(self,doc,country,section,cancel):
+        def group(n):return countries.tv_country(n) if section=='tv' else n
+        rows=[r for r in self._hints(section,cancel) if group(r[3].get('search_shard') or r[3].get('country',''))==country]
+        if len(rows)!=doc.counts(section).get(country):raise ValueError('Incomplete country metadata')
+        # Native, provider-resolved rows also live in the signed manifest;
+        # use those exact identities without requiring an unrelated shard.
+        native={saved(r).key:r for r in doc.native_cz+doc.native_sk}
+        return countries.sort_rows(native.get(saved(r).key,r) for r in rows)
+
+    def _items(self,rows,heading,section,country=None,active=None,metadata=False,category=None,offline=False):
+        self._ensure_section(section)
+        self.row_map={}
+        for r in rows:
+            try:
+                record=saved(r)
+                if record.section!=section:continue
+                k='world:row:'+record.key[:32]
+            except ValueError:continue
+            self.row_map.setdefault(k,r)
+        page_id='world:items:'+sha256((section+'|'+str(country)+'|'+str(heading)+'|'+ '|'.join(self.row_map)).encode()).hexdigest()[:20]
+        from .worldtv_session import PlaybackPlan
+        self._guide_store()
+        items=tuple(Item(k,_field(r[1]),_field(' · '.join(v for v in (r[3].get('country',''), self._category(r)) if v) if metadata else r[3].get('category') or r[3].get('country')),'CAM' if section=='camera' else 'TV','' if r[3].get('search_shard') else ('StreamlinkProxy' if r[3].get('player_route')=='proxy' else 'Web' if r[3].get('player_route')=='browser' else media_sources.transport(r)),
+            tuple((k,_field(r[3].get(v))) for k,v in (('Krajina','country'),('Kategória','category'),('Poskytovateľ','provider')) if r[3].get(v)),
+            contexts=(('manage',) if r[3].get('search_shard') else ('sources',) if len(PlaybackPlan(r).choices())>1 else ('manage',))+ (('epg',) if section=='tv' and self._epg.has_route(r) else ()),language_code=_language_code(r) if section=='tv' else '') for k,r in self.row_map.items())
+        page=Page(page_id,_field(heading),self.module_name,self._nav(),items,active or ('cameras' if section=='camera' else 'tv'),(('Offline · ' if offline else '')+str(len(items))+' položiek'))
+        key=id(page);self.page_rows[key]=self.row_map;self.page_country[key]=country;self.page_refs[key]=page;self.page_categories[key]=category
+        if len(self.page_rows)>128:
+            oldest=next(iter(self.page_rows));self.page_rows.pop(oldest);self.page_country.pop(oldest,None);self.page_refs.pop(oldest,None);self.page_categories.pop(oldest,None)
+        return page
+    def request(self,page,item,origin,cancel):
+        self._active(cancel)
+        if origin=='menu' and item.id not in {x.id for x in self._nav()}:raise ValueError('Item belongs to another Portal module')
+        if item.id=='world-settings':return self._settings_page()
+        if page.id=='world:settings' and item.id=='world-settings:player':
+            from .iptv_player_settings import available_players,next_player
+            self.library.set_player(self.module_section,next_player(self.library.player(self.module_section),available_players()))
+            return self._settings_page('Nastavenie uložené')
+        if page.id=='world:settings' and item.id=='world-settings:refresh':
+            old_raw,old_docs,old_hints=self.raw,self.docs,self.hints
+            old_provider,old_epg,old_list_epg=self._provider,self._epg,self._list_epg
+            try:
+                raw,doc=self._load_bytes('catalog.json',OFFICIAL,MANIFEST_LIMIT,cancel,self._document)
+                self.raw=raw;self.docs={'tv':doc};self.hints={};self._provider=None;self._epg=None;self._list_epg=None
+                self._doc(self.module_section,cancel);self._active(cancel)
+            except Exception:
+                self.raw,self.docs,self.hints=old_raw,old_docs,old_hints
+                self._provider,self._epg,self._list_epg=old_provider,old_epg,old_list_epg;raise
+            return self._settings_page('Katalóg znovu načítaný')
+        if item.id in ('tv','cameras'):
+            return self._countries('camera' if item.id=='cameras' else 'tv',cancel)
+        if item.id in ('all_tv','all_camera'):return self._all('camera' if item.id=='all_camera' else 'tv',cancel)
+        if item.id in ('cat_tv','cat_camera'):return self._categories('camera' if item.id=='cat_camera' else 'tv',cancel)
+        if item.id in ('fav_tv','fav_camera'):return self._library_page('favourites','camera' if item.id=='fav_camera' else 'tv')
+        if item.id in ('hist_tv','hist_camera'):return self._library_page('history','camera' if item.id=='hist_camera' else 'tv')
+        if item.id=='search':return Action('search',self.search_title)
+        if page.id.startswith('world:categories:'):
+            section=page.id.rsplit(':',1)[-1];self.section=section;self.country=None
+            chosen=next((x.title for x in page.rows if x.id==item.id),None)
+            if not chosen:raise ValueError('Unknown category')
+            rows=[r for r in self._hints(section,cancel) if self._category(r)==chosen]
+            self._active(cancel)
+            return self._items(countries.sort_rows(rows),chosen,section,active=page.active_menu,metadata=True,category=chosen)
+        if page.id.startswith('world:countries:'):
+            self.section=page.id.rsplit(':',1)[-1]
+            doc=self._doc(self.section,cancel)
+            self.country_map={'country:'+sha256(n.encode()).hexdigest()[:20]:n for n in doc.counts(self.section)}
+            if item.id not in self.country_map:raise ValueError('Unknown country')
+            self.country=self.country_map[item.id]
+            try:
+                rows=doc.scope(self.country,self.section);self._active(cancel)
+                offline=False
+            except (OSError,ValueError,TypeError):
+                self._active(cancel)
+                # The signed catalogue's exact identity index remains useful
+                # even if a cold country shard temporarily cannot be fetched.
+                # It never invents media links; a selected index-only row is
+                # materialised through the normal verified shard path.
+                rows=self._country_hints(doc,self.country,self.section,cancel)
+                offline=True
+            return self._items(rows,self.country,self.section,self.country,metadata=offline,offline=offline)
+        if id(page) in self.source_pages and origin=='row':
+            prev,row,plan,record,active,selection=self.source_pages[id(page)]
+            if prev is not page:raise ValueError('Stale source options')
+            if item.id=='world:source-favourite':
+                adding=self.library.toggle(record)
+                if not adding and active in ('fav_tv','fav_camera'):return self._library_page('favourites',record.section,replace_current=True)
+                return self._options(row,record,active,plan,selection=selection)
+            if item.id=='world:source-epg':
+                return self._epg_page(row if row is not None else self._refresh_saved(record,cancel),cancel)
+            def load(stop):
+                from .worldtv_session import PlaybackPlan
+                exact=row if row is not None else self._refresh_saved(record,stop)
+                if item.id=='world:source-play':return self._play_default(exact,stop)
+                chosen_plan=plan if plan is not None else PlaybackPlan(exact,self.library)
+                choice=next((x for x in chosen_plan.choices() if x.id==item.id),None)
+                if choice is None:raise ValueError('Unknown source choice')
+                return self._prepare(exact,chosen_plan,choice,stop)
+            return self._defer(record,row,selection,load)
+        if id(page) in self.saved_pages and origin=='row':
+            prev,rows=self.saved_pages[id(page)]
+            if prev is not page or item.id not in rows:raise ValueError('Stale saved selection')
+            record=rows[item.id];selection=self._player_selection(page,item)
+            return self._defer(record,None,selection,lambda stop:self._play_default(self._refresh_saved(record,stop),stop))
+        if page.id.startswith('world:items:') and item.id in self.page_rows.get(id(page),{}):
+            row=self.page_rows[id(page)][item.id];selection=self._player_selection(page,item)
+            return self._defer(saved(row),row,selection,lambda stop:self._play_default(self._material_row(row,stop),stop))
+        raise ValueError('Unknown World TV item')
+    def _library_page(self,kind,section,replace_current=False,term=''):
+        self._ensure_section(section)
+        records={r.key:r for r in self.library.rows(kind,section) if not term or term.casefold() in (r.name+' '+r.country+' '+r.category).casefold()}
+        items=tuple(Item('saved:'+k[:32],r.name,r.category,'CAM' if section=='camera' else 'TV',details=(('Krajina',r.country),),contexts=('manage',)) for k,r in records.items())
+        page=Page('world:library:'+kind+':'+section,'Obľúbené' if kind=='favourites' else 'História',self.module_name,self._nav(),items,('fav_camera' if section=='camera' else 'fav_tv') if kind=='favourites' else ('hist_camera' if section=='camera' else 'hist_tv'),str(len(items))+' položiek',replace_current=replace_current)
+        self.saved_pages[id(page)]=(page,{i.id:records[k] for i,k in zip(items,records)})
+        if len(self.saved_pages)>128:self.saved_pages.pop(next(iter(self.saved_pages)))
+        return page
+    def _refresh_saved(self,record,cancel):
+        self._active(cancel)
+        self._ensure_section(record.section)
+        matches=[row for row in self._doc(record.section,cancel).scope(record.country,record.section) if row[0]==record.id and saved(row).key==record.key]
+        self._active(cancel)
+        if len(matches)!=1:raise ValueError('Saved source no longer confirmed by catalogue')
+        return matches[0]
+    @staticmethod
+    def _with_selection(action,selection):
+        from dataclasses import replace
+        return replace(action,selection=selection) if selection is not None else action
+    def _player_selection(self,page,item):
+        # Snapshot the exact page including global, country, category, search,
+        # favourites and history. No network or playback during construction.
+        is_saved=id(page) in self.saved_pages
+        mapping=self.saved_pages[id(page)][1] if is_saved else self.page_rows.get(id(page),{})
+        if item.id not in mapping:return None
+        rows=tuple(r for r in page.rows if r.enabled and r.id in mapping)
+        epg=self._guide_store();guide_lock=Lock()
+        def material(key,stop):
+            self._active(stop)
+            if key not in mapping:raise ValueError('Unknown playback selection')
+            return self._refresh_saved(mapping[key],stop) if is_saved else self._material_row(mapping[key],stop)
+        def load(key,stop):return self._play_default(material(key,stop),stop)
+        def guide(key,stop):
+            with guide_lock:
+                self._active(stop)
+                if self.module_section=='camera':return ()
+                row=material(key,stop)
+                return tuple(GuideEntry(x.start,x.stop,_field(x.title)) for x in epg.schedule(row,stop))
+        return PlaybackSelection(page.heading,rows,item.id,load,guide)
+    def _defer(self,record,row,selection,loader):
+        from .worldtv_artwork import mark
+        # Resolve source on the opened native player, not in the list worker.
+        # Only the exact immutable selected row is captured.
+        snapshot=self._cached_guide(row) if row is not None and record.section=='tv' else None
+        badge=mark(row) if row is not None else ('CAM' if record.section=='camera' else 'TV')
+        return Action('play',_field(record.name),WorldPlaybackRequest(loader,record.section=='camera',snapshot,badge),selection)
+    def _player_type(self):
+        from .iptv_player_settings import available_players
+        code=self.library.player(self.module_section)
+        return 4097 if code==4097 else code if code in available_players() else 4097
+
+    def _play_default(self,row,cancel):
+        from dataclasses import replace
+        if self.resolver is not resolve:
+            record=saved(row);lib=self.library
+            return Action('play',_field(row[1]),replace(self.resolver(row,cancel),camera=record.section=='camera',service_type=self._player_type(),on_confirmed=lambda:lib.played(record),previous_loader=self._previous_loader(record) if self.resolver is resolve else None))
+        from .worldtv_session import PlaybackPlan
+        plan=PlaybackPlan(row,self.library);supported=tuple(x for x in plan.choices() if x.label!='Externý prehrávač')
+        if not (row[3].get('camera') and (row[3].get('player_route')=='proxy' or row[3].get('camera_proxy_fallback'))):supported=supported[:3]
+        if not supported:raise ValueError('No supported source')
+        source=self._prepare_candidates(row,plan,supported,cancel)
+        if source is None:raise ValueError('No source available')
+        return Action('play',_field(row[1]),source)
+    def _prepare(self,row,plan,choice,cancel):
+        return Action('play',_field(row[1]),self._prepare_source(row,plan,choice,cancel,manual=True))
+    def _prepare_candidates(self,row,plan,choices,cancel):
+        from dataclasses import replace
+        # A YouTube live URL is resolved by a separate bounded worker,
+        # followed by the live HLS manifest. Do not discard its already
+        # resolved result using the direct-stream first-picture deadline.
+        for i,choice in enumerate(choices):
+            self._active(cancel)
+            remaining=choices[i+1:]
+            try:
+                source=self._prepare_source(row,plan,choice,cancel)
+                # Once the selected provider has returned a valid source,
+                # pass it on, even if its own resolution took longer. The
+                # native first-picture clock starts only at the actual tune.
+                if remaining:
+                    source=replace(source,retry_loader=lambda stop:self._prepare_candidates(row,plan,remaining,stop))
+                return source
+            except InterruptedError:raise
+            except Exception:self._active(cancel)
+        return None
+    def _prepare_source(self,row,plan,choice,cancel,manual=False):
+        prepared=plan.prepare(choice,cancel)
+        try:
+            if prepared.source is None:raise ValueError('Dedicated frame playback not yet available')
+            from dataclasses import replace
+            record=saved(row);lib=self.library
+            def confirmed():
+                lib.played(record)
+                if manual:plan.remember(choice)
+            from .worldtv_artwork import mark
+            player=4097 if choice.id.startswith('proxy:') else self._player_type()
+            snapshot=self._cached_guide(row) if record.section=='tv' else None
+            source=replace(prepared.source,owner=prepared,guide_snapshot=snapshot,camera=bool(row[3].get('camera')),service_type=player,sequence=tuple(replace(x,service_type=player) for x in prepared.report_sequence[1:]),epg_loader=(lambda stop:self.guide(row,stop)) if not row[3].get('camera') else None,on_confirmed=confirmed,previous_loader=self._previous_loader(record),mark=mark(row),artwork_loader=lambda stop:self._artwork(row,stop,player=True))
+            self._active(cancel)
+            return source
+        except BaseException:
+            prepared.close();raise
+    def _provider_art(self,row,stop):
+        provider=self._provider_metadata()
+        if provider is None or not provider.has(row):return ''
+        try:
+            logo=provider.logo(row,stop)
+            if logo:
+                from .artwork import remote_art
+                return remote_art(logo,stop)
+        except (OSError,ValueError,TypeError):pass
+        return ''
+    def _artwork(self,row,stop,player=False):
+        from .worldtv_artwork import find,country_flag
+        mapping=self._epg.mapping if self._epg is not None else {}
+        if self.module_section!='tv':return find(row,stop,mapping,player=player)
+        return find(row,stop,mapping,player=player,flag_fallback=False) or self._provider_art(row,stop) or ('' if stop.is_set() else country_flag(row[3].get('country'),player=player))
+    def preview_row(self,page,item,cancel):
+        self._active(cancel);row=self.page_rows.get(id(page),{}).get(item.id)
+        record=None
+        if row is None and id(page) in self.saved_pages:
+            original,records=self.saved_pages[id(page)];record=records.get(item.id)
+            if original is page and record is not None and record.section=='tv':
+                row=(record.id,record.name,None,{'country':record.country,'camera':False})
+        if row is None:return None
+        from dataclasses import replace
+        if self.module_section=='tv':
+            from .worldtv_artwork import find
+            mapping=self._epg.mapping if self._epg is not None else {}
+            path=find(row,cancel,mapping,flag_fallback=False)
+            if not path and (record is not None or row[3].get('search_shard')):
+                try:path=find(self._refresh_saved(record,cancel) if record is not None else self._material_row(row,cancel),cancel,mapping,flag_fallback=False)
+                except (OSError,ValueError,TypeError):path=''
+            if not path:path=self._provider_art(row,cancel)
+        else:path=self._artwork(row,cancel)
+        self._active(cancel);return replace(item,artwork=path)
+    def _previous_loader(self,current):
+        if not any(r.key!=current.key for r in self.library.rows('history',current.section)):return None
+        def load(stop):
+            previous=next((r for r in self.library.rows('history',current.section) if r.key!=current.key),None)
+            if previous is None:return None
+            page=self._library_page('history',current.section)
+            item=next((x for x in page.rows if x.id=='saved:'+previous.key[:32]),None)
+            return self._with_selection(self._play_default(self._refresh_saved(previous,stop),stop),self._player_selection(page,item) if item else None)
+        return load
+    def _options(self,row,record,active,plan=None,selection=None):
+        from .worldtv_session import PlaybackPlan
+        if row is not None and plan is None:plan=PlaybackPlan(row,self.library)
+        choices=plan.choices() if plan else ()
+        rows=[]
+        if len(choices)>1:
+            rows.extend(Item(x.id,x.label if x.label.startswith('Zdroj ') else 'Zdroj %d · %s'%(i+1,x.label),'Predvolený zdroj' if i==0 else 'Alternatívny zdroj','CAM' if record.section=='camera' else 'TV',enabled=x.label!='Externý prehrávač') for i,x in enumerate(choices))
+        else:rows.append(Item('world:source-play','Prehrať',badge='▶'))
+        if row is not None and record.section=='tv' and self._epg is not None and self._epg.has_route(row):rows.append(Item('world:source-epg','EPG','Teraz / Nasleduje'))
+        rows.append(Item('world:source-favourite','Odstrániť z obľúbených' if self.library.favourite(record) else 'Pridať k obľúbeným',badge='★'))
+        page=Page('world:sources:'+record.key[:20],record.name,self.module_name,self._nav(),tuple(rows),active,'Vyberte akciu')
+        self.source_pages[id(page)]=(page,row,plan,record,active,selection)
+        if len(self.source_pages)>128:self.source_pages.pop(next(iter(self.source_pages)))
+        return page
+    def context(self,page,item,key,cancel):
+        self._active(cancel)
+        if key not in item.contexts:raise ValueError('Unknown context')
+        if id(page) in self.saved_pages:
+            prev,rows=self.saved_pages[id(page)];record=rows.get(item.id)
+            if prev is not page or record is None:raise ValueError('Unknown saved item')
+            try:row=self._refresh_saved(record,cancel)
+            except (OSError,ValueError):self._active(cancel);row=None
+            return self._options(row,record,page.active_menu,selection=self._player_selection(page,item))
+        row=self.page_rows.get(id(page),{}).get(item.id)
+        if row is None:raise ValueError('Unknown context')
+        if key in ('sources','manage'):return self._options(self._material_row(row,cancel),saved(row),page.active_menu,selection=self._player_selection(page,item))
+        if key!='epg':raise ValueError('Unknown context')
+        return self._epg_page(row,cancel)
+    def _epg_page(self,row,cancel):
+        self._ensure_section('tv')
+        if self._epg is None:raise ValueError('EPG unavailable')
+        epg=self._guide_store().refresh(self._material_row(row,cancel),cancel);self._active(cancel)
+        from datetime import datetime
+        rows=[]
+        for label,program in (('Teraz',epg.now),('Nasleduje',epg.next)):
+            if program:
+                time=datetime.fromtimestamp(program.start).strftime('%H:%M')+' – '+datetime.fromtimestamp(program.stop).strftime('%H:%M')
+                rows.append(Item('world:programme:'+str(program.start),_field(program.title),time,label,enabled=False))
+        return Page('world:epg:'+sha256(row[0].encode()).hexdigest()[:20],'EPG · '+_field(row[1]),self.module_name,self._nav(),tuple(rows),'tv','Program od poskytovateľa' if rows else 'Program sa nepodarilo overiť')
+    def list_programmes(self,page,rows,cancel,include_schedule=False):
+        self._active(cancel)
+        if self.module_section=='camera':return {}
+        self._guide_store()
+        mapping=self.page_rows.get(id(page),{})
+        library_entry=self.saved_pages.get(id(page));saved_rows=library_entry[1] if library_entry and library_entry[0] is page else {}
+        result={}
+        for item in rows:
+            self._active(cancel)
+            record=saved_rows.get(item.id)
+            if record and record.section=='tv':row=self._refresh_saved(record,cancel)
+            else:row=mapping.get(item.id)
+            if row is None or row[3].get('camera'):continue
+            # A global-category/search hint has no ct_id/stvr_id. Verify its
+            # exact source row before the pinned Czech/Slovak EPG resolver.
+            if row[3].get('search_shard'):
+                from .worldtv_vendor.epg_country import CZECH,SLOVAK
+                if row[0] in CZECH or row[0] in SLOVAK:
+                    try:row=self._material_row(row,cancel)
+                    except (OSError,ValueError,TypeError):continue
+            if include_schedule and (record or self.module_section=='tv'):events=self._list_epg.schedule(row,cancel)
+            else:
+                epg=self._list_epg.refresh(row,cancel);events=(epg.now,epg.next)
+            values=tuple((_field(x.title),x.start,x.stop) for x in events if x is not None)
+            if values:result[item.id]=values[0]+(values,)
+        return result
+    def _guide_store(self):
+        from .worldtv_session import WorldEPG
+        if self._epg is None:self._epg=self._list_epg or WorldEPG(provider=self._provider_metadata())
+        if self._list_epg is None:self._list_epg=self._epg
+        return self._list_epg
+    @staticmethod
+    def _guide_snapshot(result):
+        def entry(x):return GuideEntry(x.start,x.stop,_field(x.title)) if x else None
+        return GuideSnapshot(entry(result.now),entry(result.next))
+    def _cached_guide(self,row):
+        if row[3].get('camera'):return GuideSnapshot()
+        return self._guide_snapshot(self._guide_store().cached(row))
+    def guide(self,row,cancel):
+        self._active(cancel)
+        if row[3].get('camera'):return GuideSnapshot()
+        result=self._guide_store().refresh(row,cancel)
+        return self._guide_snapshot(result)
+    def search(self,page,term,cancel):
+        self._active(cancel)
+        if page.id.startswith('world:library:'):
+            kind,section=page.id.split(':')[-2:];return self._library_page(kind,section,term=str(term).strip()[:100])
+        self.section=self._section(page);self.country=self.page_country.get(id(page));doc=self._doc(self.section,cancel)
+        query=str(term).strip()[:100]
+        if not query:raise ValueError('Enter search term')
+        if self.country is not None:
+            rows=search_index.SearchIndex(doc.scope(self.country,self.section),'sk').match(query)
+        else:
+            hints=self._hints(self.section,cancel)
+            category=self.page_categories.get(id(page))
+            if category:hints=tuple(r for r in hints if self._category(r)==category)
+            rows=search_index.SearchIndex(hints,'sk').match(query)
+        self._active(cancel)
+        return self._items(rows,'Výsledky hľadania',self.section,self.country,active=page.active_menu,metadata=self.country is None,category=self.page_categories.get(id(page)))
+    def close(self):
+        self.closed=True;self.docs.clear();self.row_map.clear();self.page_rows.clear();self.page_country.clear();self.source_pages.clear();self.saved_pages.clear();self.page_refs.clear();self.page_categories.clear();self.hints.clear()
+
+def worldtv_source():
+    return Source('worldtv','livetv','World TV','TV stanice')
+
+def webcam_source():
+    return Source('webcam','webcam','Webkamery','Krajiny a lokality')
