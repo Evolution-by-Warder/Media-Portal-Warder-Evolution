@@ -1,0 +1,402 @@
+"""One catalogue manifest; validated country files loaded only on demand."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+import re
+from threading import RLock
+from unicodedata import combining, normalize
+from urllib.parse import urljoin
+
+from .source_preferences import OFFICIAL, apply_preference, catalogue_preferences
+from .media_sources import source_list
+from .country_marks import tv_country
+from .hls_session import check_tv_session_row, TV_SESSION_FLAG
+from .preview_hls import checked_url
+from .camera_live_sources import validate_camera_page
+from .youtube_live import ID as VIDEO_ID, CHANNEL as CHANNEL_ID
+
+FORMAT="warder-country-shards-v1"
+_FILES=re.compile(r"countries/[a-z0-9][a-z0-9-]{0,80}\.json")
+_SHA=re.compile(r"[a-f0-9]{64}")
+_ID=re.compile(r"[a-z0-9][a-z0-9_.:-]{0,119}")
+_FIELDS={"country":40,"language":40,"provider":60,"category":40,"badge":6,"language_code":6}
+_MEDIA={"ct_id","partner_source","partner_alternates","streampro_ref","web_page","stvr_id","youtube_page","youtube_expected","media_sources","camera","camera_page",TV_SESSION_FLAG}
+CONTROL_NAME=re.compile(r"[\x00-\x1f\x7f]")
+# Keep per-country downloads bounded, including larger road-camera catalogues.
+MAX_SHARD=4*1024*1024
+MAX_COUNTRIES=350
+MAX_ROWS=30000
+
+def is_manifest(raw):
+    return FORMAT.encode() in raw[:256]
+
+def bounded(path,limit):
+    try:
+        with path.open("rb") as f:
+            raw=f.read(limit+1)
+        return raw if len(raw)<=limit else None
+    except OSError:
+        return None
+
+def _station_order(row):
+    name=normalize("NFC",row[1].casefold())
+    primary="".join(c for c in normalize("NFD",name) if not combining(c))
+    return primary,name,row[0]
+
+
+def sort_rows(rows):
+    return sorted(rows,key=_station_order)
+
+def decode_row(raw,country):
+    from .catalogue import https_url
+    if not isinstance(raw,list) or len(raw)!=4:
+        raise ValueError("Invalid country station")
+    key,name,url,m=raw
+    if (not isinstance(key,str) or not _ID.fullmatch(key) or not isinstance(name,str)
+            or not 1<=len(name)<=120 or not name.strip() or CONTROL_NAME.search(name)
+            or not isinstance(m,dict) or set(m)-set(_FIELDS)-_MEDIA or m.get("country","")!=country):
+        raise ValueError("Invalid country station")
+    if url is not None and not https_url(url).path.lower().endswith(".m3u8"):
+        raise ValueError("Expected HLS manifest")
+    m=dict(m)
+    for k,maxlen in _FIELDS.items():
+        if k in m and (not isinstance(m[k],str) or not m[k].isprintable() or not 1<=len(m[k])<=maxlen):
+            raise ValueError("Invalid country station metadata")
+    if "partner_source" in m and (not isinstance(m["partner_source"],str)
+                                 or not re.fullmatch(r"[0-9]{1,14}",m["partner_source"])):
+        raise ValueError("Invalid partner source")
+    if "partner_alternates" in m:
+        from .partner_stations import station_sources
+        alternates=m["partner_alternates"]
+        if (not isinstance(alternates,list) or not alternates or m.get("camera")
+                or url is not None or len(station_sources((key,name,url,m))) != len(alternates)+1):
+            raise ValueError("Invalid partner alternatives")
+
+    if "streampro_ref" in m:
+        if (m.get("streampro_ref")!=key or not key.startswith("streampro:") or m.get("provider")!="StreamPro"
+                or url is not None or any(k in m for k in _MEDIA-{"streampro_ref"})):
+            raise ValueError("Invalid StreamPro station reference")
+    if "ct_id" in m:
+        from .ct_live import CHANNELS, LEGACY_24
+        identifier=m["ct_id"]
+        if (not isinstance(identifier,str) or identifier not in CHANNELS or country!="Česko"
+                or key not in (("ct:"+CHANNELS[identifier], LEGACY_24) if identifier=="CH_24"
+                               else ("ct:"+CHANNELS[identifier],)) or url is not None):
+            raise ValueError("Invalid ČT station")
+    if "stvr_id" in m and (type(m["stvr_id"]) is not int or not key.startswith("stvr:") or not 0<=m["stvr_id"]<=64):
+        raise ValueError("Invalid STVR station")
+    if "web_page" in m:
+        from .joj_live import PLAYER as JOJ_PAGE, STATION as JOJ_ID
+        from .kosice_reports import PAGE as KOSICE_PAGE, STATION as KOSICE_ID
+        from .nova_live import PAGE as TN_PAGE, STATION as TN_ID
+        from .prima_live import PAGE as PRIMA_PAGE, STATION as PRIMA_ID
+        from .seznam_live import PAGE as SEZNAM_PAGE, STATION as SEZNAM_ID
+        if not ((key=="web:ta3" and m["web_page"]=="https://www.ta3.com/live")
+                or (country=="Slovensko" and url is None and (key,m["web_page"]) in ((JOJ_ID,JOJ_PAGE),(KOSICE_ID,KOSICE_PAGE)))
+                or (country=="Česko" and url is None and (key,m["web_page"]) in (
+                    (TN_ID,TN_PAGE),(SEZNAM_ID,SEZNAM_PAGE),(PRIMA_ID,PRIMA_PAGE)))):
+            raise ValueError("Invalid official web player")
+    if "youtube_page" in m:
+        checked_url(m["youtube_page"])
+    if "youtube_expected" in m:
+        expected=m["youtube_expected"]
+        if (not isinstance(expected,list) or len(expected)!=2 or not isinstance(expected[1],str)
+                or expected[0] not in ("video","channel")
+                or not (VIDEO_ID if expected[0]=="video" else CHANNEL_ID).fullmatch(expected[1])
+                or "youtube_page" not in m):
+            raise ValueError("Invalid YouTube station")
+        m["youtube_expected"]=tuple(expected)
+    if "media_sources" in m:
+        values=m["media_sources"]
+        if not isinstance(values,list) or any(not isinstance(v,list) or len(v)!=2 for v in values):
+            raise ValueError("Invalid media sources")
+        m["media_sources"]=source_list([{"type":t,"url":source} for t,source in values])
+    if "camera_page" in m:
+        if m.get("camera") is not True or url is not None or any(k in m for k in ("web_page","youtube_page","youtube_expected","media_sources","ct_id","stvr_id","partner_source","partner_alternates",TV_SESSION_FLAG)):
+            raise ValueError("Invalid live camera page")
+        validate_camera_page(m["camera_page"])
+    if "camera" in m and (m["camera"] is not True or not key.startswith("cam:")):
+        raise ValueError("Invalid camera")
+    check_tv_session_row(key, url, m)
+    return (key,name.strip(),url,m)
+
+def _bundled_partner_import(generation, entries, excluded, remaining):
+    """Use the reviewed additions only with the exact base catalogue."""
+    from pathlib import Path
+    raw=bounded(Path(__file__).with_name("partner-import-v1.json"),512*1024)
+    if raw is None:
+        return ()
+    try:
+        index=json.loads(raw)
+        if index.get("generation")!=generation:
+            return ()
+        rows=index["rows"]
+        if not isinstance(rows,list) or len(rows)>min(1500,remaining):
+            return ()
+        result=[]
+        for raw_row in rows:
+            key,name,url,m=decode_row(raw_row,raw_row[3].get("country"))
+            if (key in excluded or m["country"] not in entries or m.get("camera")
+                    or url is not None or not key.startswith("v:") or m.get("provider")!="Vavoo"
+                    or key!="v:"+m["partner_source"]):
+                return ()
+            excluded.add(key)
+            result.append((key,name,url,m))
+        return tuple(result)
+    except (AttributeError,IndexError,KeyError,OverflowError,TypeError,ValueError):
+        return ()
+
+
+def _native_ct(obj, entries):
+    """Read dynamic provider rows from the shared manifest, never stream URLs."""
+    if "ct_live" not in obj:
+        return (), False
+    section=obj["ct_live"]
+    if (not isinstance(section,dict) or set(section)!={"replace_legacy_ct24","rows"}
+            or type(section["replace_legacy_ct24"]) is not bool
+            or not isinstance(section["rows"],list) or len(section["rows"])>24
+            or "Česko" not in entries):
+        raise ValueError("Invalid ČT catalogue section")
+    rows=tuple(decode_row(row,"Česko") for row in section["rows"])
+    if (any(row[2] is not None or not row[3].get("ct_id") or row[3].get("camera")
+            or set(row[3])-set(_FIELDS)-{"ct_id"} for row in rows)
+            or len({row[0] for row in rows})!=len(rows)
+            or len({row[3]["ct_id"] for row in rows})!=len(rows)):
+        raise ValueError("Invalid ČT catalogue rows")
+    replace=section["replace_legacy_ct24"]
+    if replace and not entries["Česko"][3]:
+        raise ValueError("Missing legacy ČT24 catalogue slot")
+    return rows,replace
+
+
+def _native_nova(obj, entries):
+    from .nova_live import is_tn_live
+    raw=obj.get("nova_live",[])
+    if not isinstance(raw,list) or len(raw)>1 or (raw and "Česko" not in entries):
+        raise ValueError("Invalid Nova catalogue section")
+    rows=tuple(decode_row(row,"Česko") for row in raw)
+    if any(not is_tn_live(row) or row[2] is not None
+           or set(row[3])-set(_FIELDS)-{"web_page"} for row in rows):
+        raise ValueError("Invalid Nova station")
+    return rows
+
+
+def _native_seznam(obj, entries):
+    from .seznam_live import is_seznam
+    raw=obj.get("seznam_live",[])
+    if not isinstance(raw,list) or len(raw)>1 or (raw and "Česko" not in entries):
+        raise ValueError("Invalid Seznam catalogue section")
+    rows=tuple(decode_row(row,"Česko") for row in raw)
+    if any(not is_seznam(row) or row[2] is not None
+           or set(row[3])-set(_FIELDS)-{"web_page"} for row in rows):
+        raise ValueError("Invalid Seznam station")
+    return rows
+
+
+def _native_joj(obj, entries):
+    from .joj_live import is_joj_live
+    raw=obj.get("joj_live",[])
+    if not isinstance(raw,list) or len(raw)>1 or (raw and "Slovensko" not in entries):
+        raise ValueError("Invalid JOJ catalogue section")
+    rows=tuple(decode_row(row,"Slovensko") for row in raw)
+    if any(not is_joj_live(row) or row[2] is not None
+           or set(row[3])-set(_FIELDS)-{"web_page"} for row in rows):
+        raise ValueError("Invalid JOJ station")
+    return rows
+
+
+def _native_prima(obj, entries):
+    from .prima_live import is_prima_live
+    raw=obj.get("prima_live",[])
+    if not isinstance(raw,list) or len(raw)>1 or (raw and "Česko" not in entries):
+        raise ValueError("Invalid Prima catalogue section")
+    rows=tuple(decode_row(row,"Česko") for row in raw)
+    if any(not is_prima_live(row) or row[2] is not None
+           or set(row[3])-set(_FIELDS)-{"web_page"} for row in rows):
+        raise ValueError("Invalid Prima station")
+    return rows
+
+
+def _native_kosice(obj, entries):
+    from .kosice_reports import is_kosice
+    raw=obj.get("kosice_reports",[])
+    if not isinstance(raw,list) or len(raw)>1 or (raw and "Slovensko" not in entries):
+        raise ValueError("Invalid TV Košice catalogue section")
+    rows=tuple(decode_row(row,"Slovensko") for row in raw)
+    if any(not is_kosice(row) or row[2] is not None
+           or set(row[3])-set(_FIELDS)-{"web_page"} for row in rows):
+        raise ValueError("Invalid TV Košice row")
+    return rows
+
+
+class CountryCatalogue:
+    def __init__(self,raw,source,cache,local_rows=(),fetch=None,write=None,*,official_sources=False):
+        data=json.loads(raw)
+        countries=data.get("countries") if isinstance(data,dict) else None
+        if not isinstance(data,dict) or data.get("schema")!=2 or data.get("format")!=FORMAT or not isinstance(countries,list) or not 1<=len(countries)<=MAX_COUNTRIES:
+            raise ValueError("Invalid catalogue index")
+        entries,paths={},set()
+        for row in countries:
+            if not isinstance(row,list) or len(row)!=6:
+                raise ValueError("Invalid country index entry")
+            name,path,digest,size,tv,cameras=row
+            if (not isinstance(name,str) or len(name)>40 or (name and not name.isprintable()) or name in entries
+                    or not isinstance(path,str) or not _FILES.fullmatch(path) or path in paths
+                    or not isinstance(digest,str) or not _SHA.fullmatch(digest)
+                    or any(type(x) is not int for x in (size,tv,cameras))
+                    or not 1<=size<=MAX_SHARD or min(tv,cameras)<0 or not 1<=tv+cameras<=MAX_ROWS):
+                raise ValueError("Invalid country index entry")
+            paths.add(path);entries[name]=(path,digest,size,tv,cameras)
+        self.ct_rows,self.replace_legacy_ct24=_native_ct(data,entries)
+        self.nova_rows=_native_nova(data,entries)
+        self.native_cz=self.ct_rows+self.nova_rows+_native_seznam(data,entries)+_native_prima(data,entries)
+        self.native_sk=_native_joj(data,entries)+_native_kosice(data,entries)
+        # Separate the TV and camera capacity so additional TV rows never
+        # displace existing cameras or the native broadcaster rows.
+        if (sum(v[3] for v in entries.values())+len(self.native_cz)+len(self.native_sk)-self.replace_legacy_ct24>MAX_ROWS
+                or sum(v[4] for v in entries.values())>MAX_ROWS):
+            raise ValueError("Catalogue contains too many rows")
+        self.entries=entries
+        self._country_groups={}
+        for name in entries:
+            self._country_groups.setdefault(tv_country(name),[]).append(name)
+        references=data.get("search_indices",{})
+        self.search_indices=references if isinstance(references,dict) else {}
+        self.partner_preferences = (catalogue_preferences(data.get("partner_preferences"))
+                                    if official_sources and source==OFFICIAL else {})
+        published={k:v for k,v in data.items() if k not in ("search_indices","partner_preferences")}
+        canonical=(json.dumps(published,ensure_ascii=False,separators=(",",":"),sort_keys=True).encode()+b"\n")
+        self.search_generation=sha256(canonical).hexdigest()
+        self.source=source
+        self.cache=cache
+        from .ct_live import LEGACY_24
+        self.native_keys={r[0] for r in self.native_cz+self.native_sk}
+        hidden_local=self.native_keys|({LEGACY_24} if self.replace_legacy_ct24 else set())
+        self.local=tuple(r for r in local_rows if r[0] not in hidden_local)
+        if official_sources:
+            excluded={r[0] for r in self.local}|self.native_keys
+            remaining=MAX_ROWS-sum(v[3]+v[4] for v in entries.values())-len(self.local)-len(self.native_keys)
+            self.local+=_bundled_partner_import(self.search_generation,entries,excluded,remaining)
+        self.local=tuple(apply_preference(row,self.partner_preferences) for row in self.local)
+        self.official_sources=official_sources
+        self.fetch=fetch
+        self.write=write
+        self._data={}
+        self._lock=RLock()
+
+    def counts(self,section):
+        i=4 if section=="camera" else 3
+        counts={k:v[i] for k,v in self.entries.items() if v[i]}
+        if section=="tv" and self.replace_legacy_ct24:
+            counts["Česko"]-=1
+        for row in self.local+self.native_cz+self.native_sk:
+            if bool(row[3].get("camera"))==(section=="camera"):
+                country=row[3].get("country","")
+                counts[country]=counts.get(country,0)+1
+        if section=="tv":
+            combined={}
+            for name,count in counts.items():
+                key=tv_country(name)
+                combined[key]=combined.get(key,0)+count
+            counts=combined
+        return {key: count for key,count in counts.items() if count}
+
+    def choose(self,preferred=""):
+        counts=self.counts("tv")
+        preferred=tv_country(preferred)
+        if preferred and preferred in counts:
+            return preferred
+        for country in ("Slovensko","Slovakia","Česko","Czechia"):
+            if country in counts:
+                return country
+        return next((n for n in counts if n),next(iter(counts),None))
+
+    def _decode(self,country,raw,digest,size,tv,cameras):
+        if raw is None or len(raw)!=size or sha256(raw).hexdigest()!=digest:
+            raise ValueError("Country file does not match index")
+        obj=json.loads(raw)
+        rows=obj.get("rows") if isinstance(obj,dict) else None
+        if not isinstance(rows,list) or obj.get("country")!=country or len(rows)!=tv+cameras:
+            raise ValueError("Invalid country file")
+        from .partner_stations import add_bundled_alternates
+        rows=[apply_preference(add_bundled_alternates(decode_row(row,country)),
+                               self.partner_preferences) for row in rows]
+        if len({r[0] for r in rows})!=len(rows) or sum(bool(r[3].get("camera")) for r in rows)!=cameras:
+            raise ValueError("Wrong country station totals")
+        if country=="Česko":
+            from .ct_live import LEGACY_24
+            existing={r[0] for r in rows}
+            hidden={LEGACY_24} if self.replace_legacy_ct24 else set()
+            if not hidden<=existing or {r[0] for r in self.native_cz} & (existing-hidden):
+                raise ValueError("Native rows overlap the base catalogue")
+        if country=="Slovensko" and {r[0] for r in self.native_sk} & {r[0] for r in rows}:
+            raise ValueError("Native JOJ row overlaps the base catalogue")
+        return tuple(rows)
+
+    def _one(self,country):
+        with self._lock:
+            if country in self._data:
+                return self._data[country]
+        row=self.entries.get(country)
+        if not row:
+            return ()
+        path,digest,size,tv,cameras=row
+        target=self.cache / path.split("/")[-1]
+        args=(digest,size,tv,cameras)
+        try:
+            rows=self._decode(country,bounded(target,size),*args)
+        except (ValueError,TypeError):
+            if self.fetch is None:
+                raise
+            url=urljoin(self.source,path)+"?v="+digest
+            raw=self.fetch(url,size)
+            rows=self._decode(country,raw,*args)
+            if self.write is not None:
+                try:
+                    self.write(target,raw)
+                except OSError:
+                    pass
+        with self._lock:
+            self._data[country]=rows
+        return rows
+
+    def scope(self,country=None,section=None):
+        if country is not None:
+            # TV groups regional aliases; camera counts use the original
+            # exact country names, including imported standalone rows.
+            if section=='camera':names=(country,) if country in self.entries else ()
+            else:
+                country=tv_country(country)
+                names=self._country_groups.get(country,())
+            if len(names)>1:
+                with ThreadPoolExecutor(max_workers=min(len(names),8)) as pool:
+                    rows=[r for block in pool.map(self._one,names) for r in block]
+            else:
+                rows=list(self._one(names[0])) if names else []
+            local=[r for r in self.local if (r[3].get("country","") if section=="camera" else tv_country(r[3].get("country","")))==country]
+        else:
+            idx=4 if section=="camera" else 3
+            entries=[k for k,v in self.entries.items() if section is None or v[idx]]
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                rows=[r for block in pool.map(self._one,entries) for r in block]
+            local=self.local
+        from .ct_live import LEGACY_24
+        if self.replace_legacy_ct24:
+            rows=[r for r in rows if r[0]!=LEGACY_24]
+            local=[r for r in local if r[0]!=LEGACY_24]
+        if country in (None,"Česko"):
+            rows.extend(self.native_cz)
+        if country in (None,"Slovensko"):
+            rows.extend(self.native_sk)
+        ids={r[0] for r in rows}
+        if len(ids)!=len(rows):
+            raise ValueError("Duplicate catalogue station ID")
+        rows.extend(r for r in local if r[0] not in ids)
+        if section:
+            rows=[r for r in rows if bool(r[3].get("camera"))==(section=="camera")]
+        if self.official_sources:
+            from .ct_live import official_ct_row
+            from .noe_live import official_noe_row
+            rows=[official_noe_row(row if self.replace_legacy_ct24 else official_ct_row(row))
+                  for row in rows]
+        return sort_rows(rows)
