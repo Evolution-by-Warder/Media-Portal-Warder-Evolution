@@ -1,0 +1,145 @@
+"""Optional selected-file-only public metadata lookup. No paths or credentials sent."""
+import json,re,unicodedata,time
+from pathlib import Path
+from urllib.parse import urlencode,quote
+from urllib.request import Request,urlopen
+from hashlib import sha256
+from threading import RLock
+from .local_media_metadata import clean
+from .artwork import remote_art
+from .worldtv_vendor.preview_hls import PublicFetch
+_lock=RLock();_cache={};_last_music=0.
+def norm(value):return ''.join(c for c in unicodedata.normalize('NFKD',str(value).casefold()) if c.isalnum())
+def film_identity(path,tags):
+    raw=Path(path).stem
+    raw=re.sub(r'^\d{8}\s+\d{4}\s+-\s+.+?\s+-\s+','',raw)
+    raw=re.sub(r'(?i)[. _-]+(?:2160p|1080p|720p|480p|bluray|webrip|web-dl|hdtv)(?:[. _-].*)?$','',raw)
+    title=clean(tags.get('title','')) or raw
+    # Filename separators and four-digit year, including the user's
+    # rysava-jalovica-1970.mkv; never send the path or recording prefix.
+    pattern=r'(?:[. _-]+|\s*\(|\s*\[)(19\d{2}|20\d{2})(?:\)|\])?\s*$'
+    match=re.search(pattern,title)
+    file_match=re.search(pattern,raw)
+    year=clean(tags.get('year',''))[:4] or (file_match[1] if file_match else '')
+    if match:year=match[1];title=title[:match.start()].strip(' -._')
+    if not tags.get('title'):title=re.sub(r'[._-]+',' ',title)
+    return clean(title),year if re.fullmatch(r'\d{4}',year) else ''
+def _json(base,params,stop):
+    if stop.is_set():return {}
+    url=base+'?'+urlencode(params)
+    req=Request(url,headers={'User-Agent':'WarderMediaPortal/0.0.203 (+https://warder-evolution.eu/)','Accept':'application/json'})
+    try:
+        with urlopen(req,timeout=2.5) as r:raw=r.read(1024*1024+1)
+        if len(raw)>1024*1024 or stop.is_set():return {}
+        result=json.loads(raw);return result if isinstance(result,dict) else {}
+    except (OSError,ValueError,TypeError):return {}
+def _value(entity,prop):
+    result=[]
+    for value in entity.get('claims',{}).get(prop,[]):
+        try:result.append(value['mainsnak']['datavalue']['value'])
+        except (TypeError,KeyError):pass
+    return result
+def _cover(url,stop,hosts):
+    def fetch(uri,limit,cancel):
+        return PublicFetch(host_allowed=lambda h:any(h==n or h.endswith('.'+n) for n in hosts),budget=3,redirects=True)(uri,limit,cancel)[1]
+    return remote_art(url,stop,fetch=fetch,private=True)
+def _film(title,year,stop,fetch,kind=None,language=None):
+    base='https://www.wikidata.org/w/api.php'
+    languages=tuple(dict.fromkeys(((language,) if language else ())+('cs','sk','en')))
+    for lang in languages:
+        if stop.is_set():return {}
+        results=fetch(base,{'action':'wbsearchentities','search':title,'language':lang,'limit':8,'format':'json'},stop).get('search',[])
+        ids=[r.get('id') for r in results if isinstance(r,dict) and re.fullmatch(r'Q\d+',str(r.get('id','')))]
+        if not ids:continue
+        entities=fetch(base,{'action':'wbgetentities','ids':'|'.join(ids),'props':'labels|aliases|descriptions|claims','languages':'|'.join(languages),'format':'json'},stop).get('entities',{})
+        matched=[]
+        for entity in entities.values():
+            if not isinstance(entity,dict):continue
+            names=[v.get('value','') for v in entity.get('labels',{}).values()]+[v.get('value','') for a in entity.get('aliases',{}).values() for v in a]
+            if norm(title) not in {norm(v) for v in names}:continue
+            types={v.get('id') for v in _value(entity,'P31') if isinstance(v,dict)}
+            allowed={'Q11424'} if kind=='films' else {'Q5398426'} if kind=='series' else {'Q11424','Q24869','Q506240','Q1261214','Q5398426','Q21191270'}
+            if not types.intersection(allowed):continue
+            years={str(v.get('time',''))[1:5] for prop in (('P577','P580') if kind=='series' else ('P577',)) for v in _value(entity,prop) if isinstance(v,dict)}
+            if year and year not in years:continue
+            matched.append((entity,years))
+        if len(matched)!=1:
+            if len(matched)>1:return {}
+            continue
+        e,years=matched[0];descs=e.get('descriptions',{})
+        desc=next((clean(descs[x]['value']) for x in tuple(dict.fromkeys(((language,) if language else ())+('sk','cs','en'))) if x in descs),'')
+        labels=e.get('labels',{});resolved=next((v.get('value') for v in labels.values() if norm(v.get('value',''))==norm(title)),title)
+        result={'title':resolved,'year':year or (next(iter(years)) if len(years)==1 else ''),'description':desc,'source':'Wikidata'}
+        imgs=_value(e,'P3383' if kind else 'P18')
+        if imgs and isinstance(imgs[0],str):result['image']='https://commons.wikimedia.org/wiki/Special:FilePath/'+quote(imgs[0].replace(' ','_'),safe='')+'?width=320'
+        return result
+    return {}
+def _music(artist,album,stop,fetch):
+    global _last_music
+    with _lock:
+        if time.monotonic()-_last_music<1:return {}
+        _last_music=time.monotonic()
+    def esc(s):return s.replace('\\','\\\\').replace('"','\\"')
+    q='releasegroup:"'+esc(album)+'" AND artist:"'+esc(artist)+'"'
+    data=fetch('https://musicbrainz.org/ws/2/release-group/',{'query':q,'fmt':'json','limit':12},stop)
+    groups=[]
+    for e in data.get('release-groups',[]):
+        if not isinstance(e,dict):continue
+        credits=e.get('artist-credit',[])
+        name=''.join(str(c.get('name',''))+str(c.get('joinphrase','')) for c in credits if isinstance(c,dict))
+        if norm(name)!=norm(artist) or norm(e.get('title',''))!=norm(album):continue
+        if not re.fullmatch(r'[0-9a-f-]{36}',str(e.get('id',''))):continue
+        groups.append(e)
+    if len(groups)!=1:return {}
+    e=groups[0]
+    return {'artist':artist,'album':album,'year':str(e.get('first-release-date',''))[:4],'source':'MusicBrainz','image':'https://coverartarchive.org/release-group/'+e['id']+'/front-250'}
+def _catalogued_film(title,year):
+    if not year:return {}
+    try:
+        entries=json.loads(Path(__file__).with_name('local_film_catalogue.json').read_text(encoding='utf-8'))
+        matches=[e for e in entries if norm(e.get('title',''))==norm(title) and e.get('year')==year]
+        return dict(matches[0]) if len(matches)==1 else {}
+    except (OSError,ValueError,TypeError,AttributeError):return {}
+def lookup(path,kind,tags,stop,fetch=_json,cover=_cover):
+    if kind=='audio':
+        artist=clean(tags.get('albumartist') or tags.get('artist'));album=clean(tags.get('album'))
+        if not artist or not album:return {},''
+        ident=('audio',norm(artist),norm(album));get=lambda:_music(artist,album,stop,fetch);hosts=('coverartarchive.org','archive.org')
+    else:
+        title,year=film_identity(path,tags)
+        if not title:return {},''
+        ident=('film',norm(title),year);get=lambda:_catalogued_film(title,year) or _film(title,year,stop,fetch);hosts=('wikimedia.org',)
+    with _lock:cached=_cache.get(ident)
+    if cached is not None:return cached
+    if stop.is_set():return {},''
+    info=get();img=''
+    if info.get('image') and not stop.is_set():
+        try:img=cover(info['image'],stop,hosts) or ''
+        except (ValueError,OSError,InterruptedError):pass
+    if not stop.is_set():
+        with _lock:
+            if len(_cache)>256:_cache.pop(next(iter(_cache)))
+            _cache[ident]=(info,img)
+    return info,img
+
+
+def video_poster(title,year,kind,stop,fetch=_json,cover=_cover):
+    """Exact title/year/type lookup only, selected media; local cache reused."""
+    title=clean(title)
+    if not title or not re.fullmatch(r'(19|20)\d{2}',year or '') or kind not in ('films','series') or stop.is_set():return {},''
+    from .portal_locale import lang
+    language='sq' if lang()=='al' else lang()
+    ident=('stalker',kind,norm(title),year,language)
+    with _lock:cached=_cache.get(ident)
+    if cached is not None:
+        if not cached[1] or Path(cached[1]).is_file():return cached
+    info=_film(title,year,stop,fetch,kind,language)
+    art=''
+    if info.get('image') and not stop.is_set():
+        try:art=cover(info['image'],stop,('wikimedia.org',)) or ''
+        except (ValueError,OSError,InterruptedError):pass
+    if not stop.is_set():
+        with _lock:
+            if len(_cache)>256:_cache.pop(next(iter(_cache)))
+            _cache[ident]=(info,art)
+    return info,art

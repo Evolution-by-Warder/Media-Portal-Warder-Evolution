@@ -1,0 +1,388 @@
+"""IPTV adaptation of the approved Live TV layout from Trezor cada9da634300966f1443e42f2eebc865bf87371."""
+from html import escape
+from .portal_locale import tr as _portal_tr,row_title,row_subtitle,geo_term
+from pathlib import Path
+from datetime import datetime
+from .nav_icons import row_y
+from Components.Label import Label
+from Components.MenuList import MenuList
+from Components.MultiContent import MultiContentEntryText
+from enigma import gFont,eListboxPythonMultiContent,RT_HALIGN_LEFT,RT_VALIGN_CENTER,RT_HALIGN_RIGHT,eTimer,getDesktop
+
+def build_skin(name,width,height):
+    factor=min(width/1920,height/1080,1.0)
+    def n(v):return int(round(v*factor))
+    def geo(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    out=['<screen name="%s" position="center,center" size="%d,%d" title="Warder Media Portal" flags="wfNoBorder" backgroundColor="#000000">'%(name,n(1920),n(1080))]
+    def box(x,y,w,h,c):out.append('<eLabel %s backgroundColor="%s" zPosition="0" />'%(geo(x,y,w,h),c))
+    def label(name,x,y,w,h,font,c="#f3f3f3",align="left",static=False,one_line=False):
+        out.append('<%s %s %s font="Regular;%d" halign="%s" valign="center" transparent="1" foregroundColor="%s" zPosition="2"%s />'%("eLabel" if static else "widget",('text="%s"' if static else 'name="%s"')%escape(_portal_tr(name) if static else name,quote=True),geo(x,y,w,h),n(font),align,c,' noWrap="1"' if one_line else ""))
+    # Authentic Warder header identity: verified original skull, signature and Earth.
+    folder=Path(__file__).parent/"ui";suffix="fhd" if n(1920)>=1600 else "hd"
+    header=folder/("warder-portal-header-"+suffix+".png")
+    out.append('<ePixmap pixmap="%s" %s zPosition="0" scale="1" />'%(escape(str(header),quote=True),geo(0,0,1920,152)))
+    label("weekday",1110,20,270,35,25,"#dedede","right")
+    label("date",980,55,400,35,24,"#dedede","right")
+    out.append('<eLabel %s zPosition="3" backgroundColor="#19c9ff" />'%geo(1392,22,2,83))
+    label("clock",1398,20,190,70,62,"#ffffff","center")
+    label("seconds",1590,39,66,51,38,"#ffffff","left")
+    out.append('<eLabel %s zPosition="3" backgroundColor="#19c9ff" />'%geo(1664,22,2,83))
+    label("Verzia:",1680,20,210,35,25,"#00ceff","center",True)
+    label("version",1680,55,210,35,24,"#00ceff","center")
+    for x,w in ((48,354),(420,801),(1239,633)):
+        art=folder/("glass-panel-%d-%s.png"%(w,suffix))
+        out.append('<ePixmap pixmap="%s" %s zPosition="0" alphatest="blend" scale="1" />'%(escape(str(art),quote=True),geo(x,162,w,794)))
+    label("heading",442,168,545,52,31,one_line=True)
+    label("count",991,168,206,52,23,"#bcbcbc","right",one_line=True)
+    label("detail_heading",1262,168,342,52,25,"#d9d9d9",one_line=True)
+    label("world_count",1610,168,229,52,23,"#bcbcbc","right",one_line=True)
+    label("import_path",1264,221,576,31,20,"#d8c394",one_line=True)
+    def navicon(name,icon,x,y,side=30):
+        art=folder/("nav-gold-"+icon+"-"+suffix+".png")
+        out.append('<widget name="%s" %s pixmap="%s" zPosition="2" alphatest="blend" scale="1" />'%(name,geo(x,y,side,side),escape(str(art),quote=True)))
+    navicon("section_icon","section-tv",70,172,42)
+    label("section",124,165,270,58,35,"#ededed")
+    for prefix,world in (("nav",False),("worldNav",True)):
+        for i in range(12 if world else 10):
+            y=row_y(i,world);selected=folder/("nav-selected-"+suffix+".png")
+            child=world and i<10; x=80 if child else 60; w=310 if child else 330; h=42 if world else 49
+            out.append('<widget name="%sFocus%d" %s pixmap="%s" alphatest="off" scale="1" zPosition="1" />'%(prefix,i,geo(x,y,w,h),escape(str(selected),quote=True)))
+            navicon(prefix+"Icon"+str(i),"categories",96 if child else 76,y+(h-30)//2,30)
+            label(prefix+str(i),138 if child else 118,y,242 if child else 262,h,25 if world else 26,one_line=True)
+    for k,y,title,icon in (("world_group_tv",225,"TV stanice","section-tv"),("world_group_camera",493,"Webkamery","section-cam")):
+        out.append('<widget name="%s_bg" %s pixmap="%s" alphatest="blend" scale="1" zPosition="1" />'%(k,geo(60,y,330,41),escape(str(folder/("nav-group-header-"+suffix+".png")),quote=True)))
+        navicon(k+"_icon",icon,75,y+4,32);label(k,118,y,260,41,26,"#d8c394")
+    for name,y in (("world_separator1",488),("world_separator2",763),("nav_separator",577)):
+        out.append('<widget name="%s" %s backgroundColor="#b89b56" transparent="0" zPosition="1" />'%(name,geo(83,y,285,2)))
+    row_height=max(24,n(86))
+    # Native scrollbar styling is local to these two lists. The slider remains
+    # native rather than a painted approximation; all page navigation is intact.
+    scrollbar='scrollbarMode="showOnDemand" scrollbarWidth="%d" scrollbarRadius="%d" scrollbarForegroundColor="#b89b56" scrollbarBackgroundColor="#211d16" scrollbarBorderColor="#574a30" scrollbarBorderWidth="1"'%(max(6,n(12)),max(3,n(6)))
+    list_geometry='position="%d,%d" size="%d,%d"'%(n(436),n(255),n(769),8*row_height)
+    out.append('<widget name="menu" %s %s transparent="1" backgroundColor="#080808" backgroundColorSelected="#080808" foregroundColor="#eeeeee" foregroundColorSelected="#ffffff" selectionPixmap="%s" zPosition="2" />'%(list_geometry,scrollbar,escape(str(folder/("selected-"+suffix+".png")),quote=True)))
+    right_geometry='position="%d,%d" size="%d,%d"'%(n(1254),n(255),n(602),8*row_height)
+    out.append('<widget name="world_menu" %s %s transparent="1" backgroundColor="#080808" backgroundColorSelected="#080808" foregroundColor="#eeeeee" foregroundColorSelected="#ffffff" selectionPixmap="%s" zPosition="2" />'%(right_geometry,scrollbar,escape(str(folder/("selected-world-right-"+suffix+".png")),quote=True)))
+    # Radio-only compact now-playing strip. The right native list moves down
+    # exactly one row when this strip is visible; no overlay and no row loss.
+    out.append('<widget name="radio_browse_cover_frame" %s pixmap="%s" zPosition="5" scale="1" alphatest="blend" />'%(geo(1267,235,88,88),escape(str(folder/("radio-now-cover-frame-"+suffix+".png")),quote=True)))
+    out.append('<widget name="radio_browse_cover" %s zPosition="4" alphatest="blend" scale="1" />'%geo(1270,238,82,82))
+    label("radio_browse_cover_fallback",1270,238,82,82,24,"#d8c394","center")
+    label("radio_browse_station",1370,235,468,26,19,"#d8c394",one_line=True)
+    label("radio_browse_title",1370,261,468,34,25,"#eeeeee",one_line=True)
+    label("radio_browse_artist",1370,295,468,28,21,"#d8c394",one_line=True)
+    out.append('<widget name="radio_browse_divider" %s backgroundColor="#b89b56" transparent="0" zPosition="1" />'%geo(1267,331,576,2))
+    label("world_notice",1270,510,568,78,26,"#d3d3d3","center")
+    label("radio_rec_hint",70,810,310,28,21,"#d8c394",one_line=True)
+    label("radio_rec_status",70,838,310,33,22,"#f1767a",one_line=True)
+    label("notice",70,876,310,72,21,"#c9c9c9")
+    welcome=folder/("welcome-"+suffix+".png")
+    out.append('<widget name="welcome_art" %s pixmap="%s" scale="1" zPosition="3" />'%(geo(426,228,789,723),escape(str(welcome),quote=True)))
+    # Native decoder 0 PiG uses a transparent video aperture; no video tuning.
+    out.append('<widget name="live_video" %s backgroundColor="#ff000000" zPosition="3" />'%geo(1265,234,580,326))
+    label("live_unavailable",1265,234,580,326,25,"#c9c9c9","center")
+    out.append('<widget name="live_picon" %s alphatest="blend" scale="1" zPosition="3" />'%geo(1267,580,165,99))
+    for key,asset,x,y,w,h in (("live_border","live-video-frame",1263,232,584,330),("live_picon_border","live-picon-frame",1265,578,169,103)):
+        out.append('<widget name="%s" %s pixmap="%s" alphatest="blend" scale="1" zPosition="4" />'%(key,geo(x,y,w,h),escape(str(folder/(asset+"-"+suffix+".png")),quote=True)))
+    label("live_name",1445,580,398,99,29,"#eeeeee",one_line=False)
+    label("live_now_label",1266,696,260,32,23,"#d8c394")
+    label("live_now_time",1532,696,312,32,23,"#d8c394","right")
+    label("live_now_title",1266,734,578,62,27)
+    label("live_next_label",1266,817,260,32,23,"#d8c394")
+    label("live_next_time",1532,817,312,32,23,"#d8c394","right")
+    label("live_next_title",1266,855,578,66,26)
+    for name,x,y,w,h,color in (("detail_bg",1335,252,440,248,"#1b1b1b"),("badge_bg",1467,283,177,177,"#383838"),("detail_divider",1273,657,565,2,"#404040"),("live_bg",1265,234,580,326,"#080808"),("live_picon_bg",1267,580,165,99,"#080808"),("live_divider1",1266,687,578,2,"#b89b56"),("live_divider2",1266,806,578,2,"#404040")):
+        out.append('<widget name="%s" %s backgroundColor="%s" transparent="0" zPosition="1" />'%(name,geo(x,y,w,h),color))
+    label("badge",1467,283,177,177,61,"#ffffff","center")
+    out.append('<widget name="detail_artwork" %s zPosition="3" alphatest="blend" scale="1" />'%geo(1335,252,440,248))
+    out.append('<widget name="detail_picon_bg" %s backgroundColor="#080808" transparent="0" zPosition="1" />'%geo(1335,252,440,248))
+    out.append('<widget name="detail_picon_border" %s pixmap="%s" alphatest="blend" scale="1" zPosition="4" />'%(geo(1333,250,444,252),escape(str(folder/("detail-picon-frame-"+suffix+".png")),quote=True)))
+    label("detail_name",1269,506,576,106,30)
+    label("detail_category",1271,614,570,37,26,"#d3d3d3")
+    for i in range(4):
+        y=667+i*49;label("detail_key%d"%i,1274,y,205,42,24,"#bdbdbd");label("detail_val%d"%i,1480,y,358,42,24,"#ffffff","right",one_line=True)
+    # Portrait poster occupies its own detail panel; TV picons and all
+    # other module artwork keep their existing geometry.
+    out.append('<widget name="poster_artwork" %s zPosition="3" alphatest="blend" scale="1" />'%geo(1428,229,255,382))
+    label("poster_badge",1428,229,255,382,24,"#bdbdbd","center")
+    label("poster_name",1269,622,576,77,29,one_line=False)
+    label("poster_description",1271,700,570,132,24,"#d3d3d3",one_line=False)
+    label("poster_format",1271,835,570,39,23,"#d8c394",one_line=True)
+    out.append('<widget name="poster_divider" %s backgroundColor="#b89b56" transparent="0" zPosition="1" />'%geo(1273,895,565,2))
+    label("poster_source_key",1274,903,150,43,23,"#bdbdbd",one_line=True)
+    label("poster_source_value",1427,903,411,43,23,"#ffffff","right",one_line=True)
+    # Category-only visuals, distinct from the posters of actual movies.
+    for key in ("films","series"):
+        out.append('<widget name="category_%s" %s pixmap="%s" zPosition="3" scale="1" alphatest="blend" />'%(key,geo(1267,235,576,344),escape(str(folder/("category-"+key+"-"+suffix+".png")),quote=True)))
+    # TV categories reserve the same detail panel, using the existing Warder
+    # television artwork rather than a second list or a guessed country flag.
+    out.append('<widget name="category_live" %s pixmap="%s" zPosition="3" scale="1" alphatest="blend" />'%(geo(1267,235,576,300),escape(str(folder/("saved-tv-"+suffix+".png")),quote=True)))
+    label("category_name",1269,606,576,76,30,one_line=False)
+    label("category_kind",1271,687,570,42,25,"#d3d3d3")
+    out.append('<widget name="category_divider" %s backgroundColor="#b89b56" transparent="0" zPosition="1" />'%geo(1273,895,565,2))
+    label("category_source_key",1274,903,150,43,23,"#bdbdbd",one_line=True)
+    label("category_source_value",1427,903,411,43,23,"#ffffff","right",one_line=True)
+    # Saved World TV entries use static themed art, never a hover tune.
+    for key in ("tv","camera"):
+        out.append('<widget name="saved_%s_art" %s pixmap="%s" zPosition="3" scale="1" alphatest="blend" />'%(key,geo(1267,235,576,300),escape(str(folder/("saved-"+key+"-"+suffix+".png")),quote=True)))
+    label("saved_name",1269,545,576,54,30,one_line=True)
+    label("saved_program_heading",1271,604,570,29,23,"#d8c394",one_line=True)
+    for i in range(4):
+        y=636+i*62
+        label("saved_epg_time%d"%i,1270,y,176,58,22,"#d8c394",one_line=True)
+        label("saved_epg_title%d"%i,1452,y,388,58,25,"#e8e8e8",one_line=False)
+    out.append('<widget name="saved_country_divider" %s backgroundColor="#b89b56" transparent="0" zPosition="1" />'%geo(1273,895,565,2))
+    label("saved_country_key",1274,903,150,43,23,"#bdbdbd",one_line=True)
+    out.append('<widget name="world_country_flag" %s zPosition="3" alphatest="blend" scale="1" />'%geo(1427,904,56,42))
+    label("saved_country_value",1493,903,345,43,23,"#ffffff","right",one_line=True)
+    # Radio: full-width themed visual with the same Warder rounded metallic frame.
+    for key in ("radio","recording"):
+        out.append('<widget name="radio_%s_art" %s pixmap="%s" zPosition="3" scale="1" alphatest="blend" />'%(key,geo(1267,235,576,300),escape(str(folder/("detail-"+key+"-"+suffix+".png")),quote=True)))
+    out.append('<widget name="radio_logo" %s zPosition="4" alphatest="blend" scale="1" />'%geo(1270,238,570,294))
+    out.append('<widget name="radio_logo_frame" %s zPosition="5" alphatest="blend" scale="1" pixmap="%s" />'%(geo(1267,235,576,300),escape(str(folder/("detail-radio-frame-"+suffix+".png")),quote=True)))
+    label("radio_name",1269,545,576,102,30,one_line=False)
+    label("radio_description",1271,653,570,92,25,"#d3d3d3",one_line=False)
+    out.append('<widget name="radio_divider" %s backgroundColor="#b89b56" transparent="0" zPosition="1" />'%geo(1273,849,565,2))
+    label("radio_country_key",1274,857,160,40,23,"#d8c394",one_line=True)
+    label("radio_country_value",1440,857,398,40,23,"#ffffff","right",one_line=True)
+    label("radio_format_key",1274,900,160,43,23,"#d8c394",one_line=True)
+    label("radio_format_value",1440,900,398,43,23,"#ffffff","right",one_line=True)
+    # Now-playing uses independent station and song artwork, with the original
+    # aspect ratio retained by the native decoder and the existing bottom footer.
+    for name,x,y,w,h,asset in (
+        ("radio_now_station_frame",1267,235,169,103,"live-picon-frame"),
+        ("radio_now_cover_frame",1395,350,320,320,"radio-now-cover-frame")):
+        out.append('<widget name="%s" %s pixmap="%s" zPosition="5" scale="1" alphatest="blend" />'%(name,geo(x,y,w,h),escape(str(folder/(asset+"-"+suffix+".png")),quote=True)))
+    out.append('<widget name="radio_now_station_logo" %s zPosition="4" alphatest="blend" scale="1" />'%geo(1270,238,163,97))
+    out.append('<widget name="radio_now_song_cover" %s zPosition="4" alphatest="blend" scale="1" />'%geo(1398,353,314,314))
+    label("radio_now_station_fallback",1270,238,163,97,25,"#d8c394","center")
+    label("radio_now_cover_fallback",1412,364,286,292,25,"#bdbdbd","center")
+    label("radio_now_station_name",1450,235,391,103,30,one_line=False)
+    label("radio_now_song_title",1269,680,576,77,30,"#f3f3f3","center",one_line=False)
+    label("radio_now_artist",1269,758,576,70,25,"#d8c394","center",one_line=False)
+    # IPTV live details get their own layout; other modules keep the
+    # established generic metadata/cover panel.
+    label("iptv_detail_name",1269,510,576,54,30,one_line=True)
+    label("iptv_program_heading",1271,566,570,32,23,"#d8c394",one_line=True)
+    for i in range(4):
+        y=600+i*62
+        label("iptv_epg_time%d"%i,1270,y,176,58,22,"#d8c394",one_line=True)
+        label("iptv_epg_title%d"%i,1452,y,388,58,25,"#e8e8e8",one_line=False)
+    out.append('<widget name="iptv_source_divider" %s backgroundColor="#404040" transparent="0" zPosition="1" />'%geo(1273,895,565,2))
+    label("iptv_source_key",1274,903,150,43,23,"#bdbdbd",one_line=True)
+    label("iptv_source_value",1427,903,411,43,23,"#ffffff","right",one_line=True)
+    # The control legend sits in the separator, centered below its own panel.
+    guides=(("← Menu",154,142),("→ Obsah  •  ↑ ↓ Výber",680,280),("OK: Potvrdiť  •  EXIT: Späť",1377,356))
+    prev=48
+    for text,x,w in guides:
+        box(prev,978,x-prev,2,"#b89b56")
+        label(text,x,962,w,32,22,"#d8c394","center",True,True)
+        prev=x+w
+    box(prev,978,1872-prev,2,"#b89b56")
+    keys=(("key_red","#f1767a"),("key_green","#72d697"),("key_yellow","#f4cf67"),("key_blue","#66bbff"))
+    for i,(v,c) in enumerate(keys):
+        x=48+462*i;box(x,1014,427,4,c);label(v,x,1025,427,42,25,c,"center")
+    from .youtube_grid import skin as youtube_grid_skin
+    out.append(youtube_grid_skin(geo,n,folder,suffix))
+    return "".join(out)+"</screen>",row_height
+
+class PortalList(MenuList):
+    """The approved LiveTV multi-content row typography and selection PNG."""
+    def __init__(self,height,scale,compact=False):
+        MenuList.__init__(self,[],enableWrapAround=False,content=eListboxPythonMultiContent)
+        self.row_h=height;self.base_scale=scale;self.compact=compact;self.top_inset=False;self._native_inset=None;self._flag_cache={};self._speaker=None
+        self.l.setItemHeight(height)
+        self.l.setFont(0,gFont("Regular",max(8,int(scale*(30 if compact else 34)))))
+        self.l.setFont(1,gFont("Regular",max(7,int(scale*(22 if compact else 23)))))
+        self.l.setFont(2,gFont("Regular",max(7,int(scale*25))))
+        self._lazy=False;self._programmes={};self._rows=[];self._radio_logos={};self._radio_pixmaps={};self.row_revision=0
+        setter=getattr(self.l,"setBuildFunc",None)
+        if callable(setter):
+            try:setter(self.build_row);self._lazy=True
+            except (TypeError,RuntimeError,AttributeError):pass
+    def applySkin(self,desktop,parent):
+        # Older Enigma2 variants can omit newer scrollbar style methods.
+        # Keep their normal native scrolling and apply only supported styles.
+        optional={"scrollbarRadius":"setScrollbarRadius","scrollbarForegroundColor":"setScrollbarForegroundColor",
+                  "scrollbarBackgroundColor":"setScrollbarBackgroundColor","scrollbarBorderColor":"setScrollbarBorderColor",
+                  "scrollbarBorderWidth":"setScrollbarBorderWidth","scrollbarWidth":"setScrollbarWidth"}
+        attrs=getattr(self,'skinAttributes',None);widget=getattr(self,'instance',None)
+        if attrs is not None and widget is not None:
+            self.skinAttributes=[(key,value) for key,value in attrs if key not in optional or callable(getattr(widget,optional[key],None))]
+        return MenuList.applySkin(self,desktop,parent)
+    def set_focus_active(self,active):
+        # Native selection enable flag suppresses the golden highlight without
+        # changing the list or its cursor; restore it on right-arrow focus.
+        self.focus_active=bool(active)
+        instance=getattr(self,'instance',None)
+        fn=getattr(instance,'setSelectionEnable',None)
+        if callable(fn):
+            try:fn(self.focus_active)
+            except (RuntimeError,TypeError):pass
+    def set_rows(self,rows,country_scope=False):
+        self.country_scope=bool(country_scope)
+        rows=list(rows);self._rows=rows;self._programmes={};self._radio_logos={};self._radio_pixmaps={};self.row_revision+=1
+        self.setList([(row,) for row in rows] if self._lazy else [self.build_row(row) for row in rows])
+    def radio_logos(self,values):
+        changed=set(values)-set(self._radio_logos)
+        self._radio_logos.update(values)
+        if not changed:return
+        if self._lazy:
+            invalidate=getattr(self.l,'invalidateEntry',None)
+            if callable(invalidate):
+                for i,row in enumerate(self._rows):
+                    if row.id in changed:invalidate(i)
+                return
+            invalidate=getattr(self.l,'invalidate',None)
+            if callable(invalidate):invalidate();return
+        index=self.getSelectedIndex()
+        self.setList([(row,) for row in self._rows] if self._lazy else [self.build_row(row) for row in self._rows])
+        move=getattr(self,'moveToIndex',None) or getattr(self,'move',None)
+        if callable(move) and type(index) is int:move(index)
+    def _radio_logo(self,row):
+        path=self._radio_logos.get(row.id)
+        if not path:return None
+        if path not in self._radio_pixmaps:
+            try:
+                from Tools.LoadPixmap import LoadPixmap
+                self._radio_pixmaps[path]=LoadPixmap(path)
+            except (ImportError,RuntimeError,TypeError,OSError):return None
+        return self._radio_pixmaps[path]
+    def programmes(self,values):
+        if self._programmes==values:return
+        changed={k for k in set(self._programmes)|set(values) if self._programmes.get(k)!=values.get(k)}
+        self._programmes=dict(values)
+        if self._lazy:
+            invalidate=getattr(self.l,'invalidateEntry',None)
+            if callable(invalidate):
+                for i,row in enumerate(self._rows):
+                    if row.id in changed:invalidate(i)
+                return
+            invalidate=getattr(self.l,'invalidate',None)
+            if callable(invalidate):invalidate();return
+        index=self.getSelectedIndex()
+        self.setList([(row,) for row in self._rows] if self._lazy else [self.build_row(row) for row in self._rows])
+        move=getattr(self,'moveToIndex',None)
+        if callable(move) and type(index) is int:move(index)
+    def set_top_inset(self,active):
+        """Reserve one native list row for a radio now-playing header."""
+        active=bool(active and self.compact)
+        widget=getattr(self,'instance',None)
+        if widget is None:
+            self.top_inset=active;return True
+        if self._native_inset==active:return True
+        try:
+            from enigma import ePoint,eSize
+            x,y,w=map(lambda v:int(round(v*self.base_scale)),(1254,255,602))
+            index=self.getSelectedIndex()
+            widget.move(ePoint(x,y+(self.row_h if active else 0)))
+            widget.resize(eSize(w,self.row_h*(7 if active else 8)))
+            self._native_inset=active;self.top_inset=active
+            if type(index) is int and self.getSelectedIndex()!=index:
+                move=getattr(self,'moveToIndex',None) or getattr(self,'move',None)
+                if callable(move):move(index)
+            return True
+        except (RuntimeError,AttributeError,TypeError,ImportError):
+            self.top_inset=False
+            return False
+    def page_move(self,delta):
+        # Native eListbox page movement is based on the visible viewport.
+        method=getattr(self,'pageUp' if delta<0 else 'pageDown',None)
+        if callable(method):
+            method();return
+        index=self.getSelectedIndex()
+        if type(index) is not int:return
+        target=max(0,min(len(self._rows)-1,index+((7 if self.top_inset else 8)*(1 if delta>0 else -1))))
+        move=getattr(self,'moveToIndex',None) or getattr(self,'move',None)
+        if self._rows and callable(move):move(target)
+    def _country_flag(self,country,explicit=""):
+        cache_key=(country,explicit)
+        if cache_key in self._flag_cache:return self._flag_cache[cache_key]
+        flag=None
+        try:
+            from .worldtv_vendor.country_marks import COUNTRY_CODES,regional_mark,tv_country
+            from Tools.LoadPixmap import LoadPixmap
+            region=regional_mark(country)
+            code=COUNTRY_CODES.get(tv_country(country))
+            name=explicit.lower() if explicit else region[0] if region else code.lower() if code else ""
+            if name:
+                path=Path(__file__).parent/'worldtv_vendor'/'list-flags'/(name+'.png')
+                if path.is_file():flag=LoadPixmap(str(path))
+        except (ImportError,RuntimeError,TypeError,OSError):pass
+        self._flag_cache[cache_key]=flag
+        return flag
+    def _language_icon(self,px,py,x):
+        if self._speaker is None:
+            self._speaker=False
+            try:
+                from Tools.LoadPixmap import LoadPixmap
+                from enigma import BT_SCALE,BT_KEEP_ASPECT_RATIO
+                icon=LoadPixmap(str(Path(__file__).parent/'ui'/'speaker-gold.png'),cached=True)
+                if icon is not None:self._speaker=(icon,BT_SCALE|BT_KEEP_ASPECT_RATIO)
+            except (ImportError,RuntimeError,TypeError,AttributeError,OSError):pass
+        if self._speaker:
+            try:
+                from Components.MultiContent import MultiContentEntryPixmapAlphaBlend
+                icon,flags=self._speaker;edge=max(1,px(23))
+                return MultiContentEntryPixmapAlphaBlend(pos=(px(x),py(62)-edge//2),size=(edge,edge),png=icon,flags=flags)
+            except (ImportError,RuntimeError,TypeError,AttributeError):pass
+        return None
+    def build_row(self,row):
+        title,subtitle,badge,extra=(geo_term("categories",row.title) if getattr(self,"world_category_locale",False) and row.id.startswith("category:") else row_title(row)),self._programmes.get(row.id,row_subtitle(row)),row.badge,row.extra
+        iptv_tv=row.id.startswith('live:') and row.badge=='TV'
+        iptv_vod=row.id.startswith(('films:','series:','episode:')) and row.badge in ('FILM','SER') and row.id in self._radio_logos
+        if self.compact:
+            if row.id.startswith('station:') and row.extra:subtitle=" · ".join(x for x in (subtitle,row.extra) if x)
+            badge='TV' if iptv_tv else '';extra=""
+        def px(x):return round(x*self.base_scale)
+        def py(y):return round(y*self.row_h/86)
+        flags=RT_HALIGN_LEFT|RT_VALIGN_CENTER
+        # The native scrollbar consumes the rightmost portion of the list.
+        # Keep the gold selection PNG and every text box inside that safe area.
+        # Do not reserve an unused extra-info column on IPTV film/episode rows.
+        station=row.id.startswith("station:") and row.badge=="RAD"
+        video=row.id.startswith("video:")
+        country_row=bool(getattr(self,"country_scope",False) and row.id.startswith("world:row:") and row.badge in ("TV","CAM"))
+        if country_row:badge=""
+        start=105 if badge or station or video or iptv_vod else 23
+        end=555 if self.compact else (609 if extra else 735)
+        rows=[row]
+        # All World TV media rows and saved rows carry the exact country
+        # metadata; never infer country from a station title or language.
+        country=row.title if row.id.startswith('country:') else dict(row.details).get('Krajina','') if row.id.startswith(('saved:','world:row:')) and badge in ('TV','CAM') else ''
+        flag=self._country_flag(country,row.country_code) if (country or row.country_code) and not self.compact and not country_row else None
+        logo=self._radio_logo(row) if station or video or iptv_tv or iptv_vod else None
+        if logo is not None:
+            try:
+                from Components.MultiContent import MultiContentEntryPixmapAlphaBlend
+                from enigma import BT_SCALE,BT_KEEP_ASPECT_RATIO
+                rows.append(MultiContentEntryPixmapAlphaBlend(pos=(px(25),py(12)),size=(px(70),py(62)),png=logo,flags=BT_SCALE|BT_KEEP_ASPECT_RATIO))
+            except (ImportError,RuntimeError,TypeError,AttributeError):logo=None
+        if station and not logo and self.compact:flag=self._country_flag('',row.country_code)
+        if flag and not logo:
+            try:
+                from Components.MultiContent import MultiContentEntryPixmapAlphaBlend
+                from enigma import BT_SCALE
+                rows.append(MultiContentEntryPixmapAlphaBlend(pos=(px(25),py(17)),size=(px(70),py(52)),png=flag,flags=BT_SCALE))
+            except (ImportError,RuntimeError,TypeError):flag=None
+        if (badge or station or video) and not flag and not logo:rows.append(MultiContentEntryText(pos=(px(23),py(9)),size=(px(70),py(68)),font=2,flags=flags,text=badge or ("YT" if video else "RAD"),color=0xd3d3d3,color_sel=0xeeeeee))
+        if row.id.startswith(('country:','category:')) and not self.compact:
+            # Keep each country/category name and its actual catalogue count on one
+            # line; reserve a fixed right column clear of the scrollbar.
+            rows.append(MultiContentEntryText(pos=(px(start),py(5)),size=(px(507)-px(start),py(76)),font=0,flags=flags,text=title,color=0xf0f0f0,color_sel=0xffffff))
+            rows.append(MultiContentEntryText(pos=(px(520),py(5)),size=(px(735)-px(520),py(76)),font=1,flags=RT_HALIGN_RIGHT|RT_VALIGN_CENTER,text=row_subtitle(row),color=0xd8c394,color_sel=0xffffff))
+            return rows
+        rows.append(MultiContentEntryText(pos=(px(start),py(5)),size=(px(end)-px(start),py(42)),font=0,flags=flags,text=title,color=0xf0f0f0,color_sel=0xffffff))
+        code=row.language_code if self.compact and row.badge=='TV' else ''
+        # Keep the icon close to the right-aligned code even when it has only
+        # two letters. Vary the badge group width, not the station title.
+        language_width=min(103,max(34,15*len(code)+4)) if code else 0
+        language_x=555-language_width
+        speaker_x=language_x-27
+        subtitle_end=speaker_x-10 if code else end
+        rows.append(MultiContentEntryText(pos=(px(start+1),py(47)),size=(px(subtitle_end)-px(start+1),py(31)),font=1,flags=flags,text=subtitle,color=0xbfbfbf,color_sel=0xe0e0e0))
+        if code:
+            icon=self._language_icon(px,py,speaker_x)
+            if icon is not None:rows.append(icon)
+            rows.append(MultiContentEntryText(pos=(px(language_x),py(47)),size=(px(555)-px(language_x),py(31)),font=1,flags=RT_HALIGN_RIGHT|RT_VALIGN_CENTER,text=code,color=0xd8c394,color_sel=0xd8c394))
+        if extra:rows.append(MultiContentEntryText(pos=(px(620),py(10)),size=(px(735)-px(620),py(68)),font=1,flags=RT_HALIGN_RIGHT|RT_VALIGN_CENTER,text=extra,color=0xcfcfcf,color_sel=0xffffff))
+        return rows
