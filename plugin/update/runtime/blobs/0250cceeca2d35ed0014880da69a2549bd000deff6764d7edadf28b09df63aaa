@@ -1,0 +1,504 @@
+"""Read only user-configured Xtream/M3U. No portal probing, account search or retries."""
+from dataclasses import dataclass,field
+from urllib.parse import urlsplit,urlunsplit,urlencode,quote,urljoin,parse_qs,unquote
+from urllib.request import build_opener,Request,HTTPRedirectHandler
+from urllib.error import URLError
+from pathlib import Path
+from threading import RLock
+import time
+import json,re,hashlib,base64,datetime,gzip,io,html,xml.etree.ElementTree as ET
+from .accounts import Account,url,clean_title,decode_import_text,ConfigError
+
+class ProviderError(ValueError):pass
+
+@dataclass(frozen=True)
+class Entry:
+    id:str
+    name:str
+    kind:str
+    group:str
+    address:str=field(default='',repr=False)
+    artwork_url:str=field(default='',repr=False)
+    provider_id:str=''
+    series_id:str=''
+    epg_id:str=''
+    description:str=''
+    media_format:str=''
+
+def entry_id(kind,*parts):
+    return kind+':'+hashlib.sha256(json.dumps(parts,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()[:30]
+
+def _check(stop):
+    if stop.is_set():raise InterruptedError('Zrušené')
+def _http(address,stop,limit=64*1024*1024):
+    _check(stop)
+    # No redirect leaking login parameters to a different host.
+    class Redirect(HTTPRedirectHandler):
+        def redirect_request(self,req,fp,code,msg,headers,newurl):
+            before=urlsplit(req.full_url);after=urlsplit(newurl)
+            if (before.scheme,before.netloc)!=(after.scheme,after.netloc):raise ProviderError('Server presmeroval prihlásenie na inú adresu.')
+            return super().redirect_request(req,fp,code,msg,headers,newurl)
+    try:
+        req=Request(url(address),headers={'User-Agent':'Warder Media Portal'})
+        with build_opener(Redirect()).open(req,timeout=45) as f:
+            chunks=[];size=0
+            while True:
+                _check(stop);b=f.read(256*1024)
+                if not b:break
+                size+=len(b)
+                if size>limit:raise ProviderError('Zoznam je príliš veľký.')
+                chunks.append(b)
+        return b''.join(chunks)
+    except InterruptedError:raise
+    except ProviderError:raise
+    except (OSError,ValueError):raise ProviderError('Server neposkytol požadovaný zoznam.') from None
+
+def _provider_xmltv(address):
+    # An ordinary user-configured Xtream playlist already contains its exact
+    # provider identity. Preserve scheme, host, port and base path.
+    p=urlsplit(address);q=parse_qs(p.query,keep_blank_values=True)
+    if p.path.rsplit('/',1)[-1]!='get.php' or any(k in q for k in ('play_token','stream','token','mac')) or len(q.get('username',()))!=1 or len(q.get('password',()))!=1:return ''
+    return urlunsplit((p.scheme,p.netloc,p.path.rsplit('/',1)[0]+'/xmltv.php',urlencode({'username':q['username'][0],'password':q['password'][0]}),''))
+# Resolve exactly the provider's metadata link, never a stream or guessed URL.
+def metadata_url(value,base,depth=0):
+    if depth>3:return ''
+    if isinstance(value,dict):
+        for key in ('url','src','path','image'):
+            result=metadata_url(value.get(key),base,depth+1)
+            if result:return result
+        return ''
+    if isinstance(value,(list,tuple)):
+        for item in value[:32]:
+            result=metadata_url(item,base,depth+1)
+            if result:return result
+        return ''
+    if not isinstance(value,str):return ''
+    value=html.unescape(value).strip().replace('\\/','/')
+    if not value or len(value)>8192 or '\\' in value:return ''
+    try:
+        if not value.startswith(('http://','https://')):
+            if not base.startswith(('http://','https://')):return ''
+            value=urljoin(base,value)
+        return url(value)
+    except (ValueError,TypeError):return ''
+
+def _entry_artwork(row,base,kind):
+    names=('stream_icon','logo','icon','picon','cover') if kind=='live' else (
+        'stream_icon','cover','movie_image','cover_big','poster','poster_path','icon')
+    for key in names:
+        candidate=metadata_url(row.get(key),base)
+        if candidate:return candidate
+    return ''
+
+def _origin(address):
+    try:
+        p=urlsplit(address)
+        return (p.scheme,p.hostname,p.port or (443 if p.scheme=='https' else 80)) if p.scheme in ('http','https') and p.hostname else None
+    except (ValueError,TypeError):return None
+
+def _url_secrets(address):
+    secrets=set()
+    try:
+        for k,values in parse_qs(urlsplit(address).query,keep_blank_values=True).items():
+            if k.casefold() in ('username','password','token','play_token','mac','auth','key','session','access_token'):
+                secrets.update(v for v in values if v)
+    except ValueError:pass
+    return secrets
+
+def account_secrets(account):
+    return tuple(({account.username,account.password,account.mac,account.serial,account.serial_short,account.device_id,account.device_id2}-{''})|_url_secrets(account.address))
+
+def contains_secrets(address,secrets):
+    # Short passwords: exact path/query component only; long ones can be embedded.
+    try:
+        p=urlsplit(address);decoded=unquote(unquote(p.path+'?'+p.query))
+        bits=set(unquote(unquote(p.path)).split('/'))|set((p.hostname or '').split('.'))|{unquote(v) for values in parse_qs(p.query,keep_blank_values=True).values() for v in values}
+        return any(s and (s in bits or (len(s)>=4 and (s in address or s in decoded))) for s in secrets)
+    except (ValueError,TypeError):return True
+
+def _header_sources(attrs,location,account):
+    # The only automatic XMLTV sources are exact playlist metadata. A remote
+    # playlist cannot name a local file; an explicitly configured local XMLTV
+    # remains supported. Preserve URI commas except before a new URI.
+    result=[]
+    for name in ('url-tvg','x-tvg-url'):
+        raw=attrs.get(name,'')
+        for part in re.split(r',(?=\s*(?:https?://|//|/))',raw):
+            candidate=metadata_url(part,location)
+            if not candidate or candidate in result:continue
+            if _origin(candidate)!=_origin(location) and contains_secrets(candidate,account_secrets(account)):continue
+            result.append(candidate)
+            if len(result)==3:return tuple(result)
+    return tuple(result)
+
+def _read_xmltv_metadata(address,fetch,ids,stop):
+    if not ids:return {},{}
+    _check(stop)
+    if address.startswith(('http://','https://')):raw=fetch(address,stop)
+    else:
+        with Path(address).open('rb') as f:raw=f.read(64*1024*1024+1)
+    if len(raw)>64*1024*1024:raise ProviderError('Rozsiahly XMLTV súbor')
+    if raw.startswith(b'\x1f\x8b'):
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:raw=stream.read(128*1024*1024+1)
+        if len(raw)>128*1024*1024:raise ProviderError('Rozsiahly XMLTV súbor')
+    return _parse_xmltv_metadata(raw,ids,stop,address)
+
+def _read_xmltv(address,fetch,ids,stop):
+    return _read_xmltv_metadata(address,fetch,ids,stop)[0]
+
+def _nonexpired(events,now=None):
+    now=int(time.time()) if now is None else now
+    return tuple(x for x in events if x.stop>now)
+
+class _XmltvMetadata:
+    """Bounded account-local, shared guide/icon cache; first source wins.
+    
+    No name matching and no merging two competing channel identities.
+    Each declared source has an independent refresh and failure backoff.
+    A logo lookup reuses the same fetched XMLTV as guide lookup.
+    """
+    def __init__(self,fetch):
+        self.fetch=fetch;self.lock=RLock();self.cache={}
+    def _source(self,address,ids,stop):
+        previous=self.cache.get(address)
+        if previous is not None and time.monotonic()<previous[0] and ids<=previous[1]:return previous[2],previous[3]
+        try:
+            guide,icons=_read_xmltv_metadata(address,self.fetch,ids,stop)
+            good=bool(guide or icons)
+            if not good and previous:guide,icons=previous[2],previous[3]
+        except InterruptedError:raise
+        except (OSError,ValueError,EOFError,ET.ParseError):
+            if previous:guide,icons=previous[2],previous[3]
+            else:guide,icons={},{}
+            good=False
+        _check(stop)
+        self.cache[address]=(time.monotonic()+(900 if good else 120),ids,guide,icons)
+        return guide,icons
+    def guide(self,sources,ids,ident,stop):
+        if not ident or not sources:return ()
+        with self.lock:
+            first_future=();now=int(time.time())
+            for address in sources:
+                _check(stop)
+                data,_=self._source(address,ids,stop)
+                rows=_nonexpired(data.get(ident,()),now)
+                if any(x.start<=now<x.stop for x in rows):return rows
+                if rows and not first_future:first_future=rows
+            return first_future
+    def iter_icons(self,sources,ids,ident,stop):
+        if not ident or not sources:return
+        seen=set()
+        for address in sources:
+            _check(stop)
+            with self.lock:
+                _,icons=self._source(address,ids,stop)
+                candidates=tuple(icons.get(ident,()))
+            for icon in candidates:
+                if icon not in seen:
+                    seen.add(icon);yield icon
+    def icons(self,sources,ids,ident,stop):
+        return tuple(self.iter_icons(sources,ids,ident,stop))
+
+class M3U:
+    def __init__(self,account,fetch=_http):self.account=account;self.fetch=fetch;self._entries=None;self.xmltv=account.xmltv;self._xmltv_sources=(account.xmltv,) if account.xmltv else ();self._metadata=_XmltvMetadata(fetch)
+    def catalog(self,kind,stop):
+        if self._entries is None:
+            address=self.account.address;_check(stop)
+            if address.startswith(('http://','https://')):raw=self.fetch(address,stop)
+            else:
+                try:raw=Path(address).read_bytes()
+                except OSError:raise ProviderError('Súbor M3U sa nedá načítať.') from None
+            try:text=decode_import_text(raw,legacy_m3u=True)
+            except (UnicodeError,ConfigError):raise ProviderError('Súbor M3U má neplatné kódovanie.') from None
+            # A user-provided remote HLS media manifest is itself a playable URI.
+            if re.search(r'^#EXT-X-',text,re.M):
+                self._entries=(Entry(entry_id('live',address),self.account.name,'live','Všetko',url(address)),)
+            else:
+                if not self.xmltv:
+                    first=next((x for x in text.splitlines() if x.startswith('#EXTM3U')),'')
+                    attrs={m[1].lower():m[2] if m[2] is not None else m[3] for m in ATTR.finditer(first)}
+                    self._xmltv_sources=_header_sources(attrs,address,self.account) or tuple(x for x in (_provider_xmltv(address),) if x)
+                    self.xmltv=self._xmltv_sources[0] if self._xmltv_sources else ''
+                self._entries=parse_m3u(text,address,stop)
+        return tuple(x for x in self._entries if x.kind==kind)
+    def series(self,entry,stop):return ()
+    def _ids(self,entry):
+        return {e.epg_id for e in self._entries or () if e.epg_id}|{entry.epg_id}
+    def guide(self,entry,stop):
+        if entry.kind!='live' or not entry.epg_id:return ()
+        return self._metadata.guide(self._xmltv_sources,self._ids(entry),entry.epg_id,stop)
+    def artwork_candidates(self,entry,stop):
+        if entry.kind!='live' or not entry.epg_id:return ()
+        return self._metadata.iter_icons(self._xmltv_sources,self._ids(entry),entry.epg_id,stop)
+    def artwork(self,entry,stop):
+        return tuple(self.artwork_candidates(entry,stop))
+
+def programme_description(value):
+    return ' '.join(''.join(c for c in re.sub(r'https?://\S+','[odkaz]',str(value or '')) if c.isprintable() or c.isspace()).split())[:1800]
+
+def _xmltv_stamp(value):
+    value=value.strip()
+    offset=re.fullmatch(r'(\d{14})(?:\s*([+-]\d{4}|Z))?',value)
+    if not offset:raise ValueError('Invalid XMLTV timestamp')
+    stamp=datetime.datetime.strptime(offset[1],'%Y%m%d%H%M%S')
+    if offset[2] and offset[2]!='Z':
+        stamp=datetime.datetime.strptime(offset[1]+offset[2],'%Y%m%d%H%M%S%z')
+    else:stamp=stamp.replace(tzinfo=datetime.timezone.utc)
+    return int(stamp.timestamp())
+
+def _parse_xmltv_metadata(raw,ids,stop,base=''):
+    from ..model import GuideEntry
+    result={};icons={}
+    if b'<!ENTITY' in raw.replace(b'\x00',b'').upper():return result,icons
+    # Consume only complete programmes and channel records. Preserve child
+    # element text until its parent is processed and detach root children.
+    events=ET.iterparse(io.BytesIO(raw),events=('start','end'))
+    _,root=next(events)
+    for event,node in events:
+        if event!='end':continue
+        _check(stop)
+        tag=node.tag.rsplit('}',1)[-1]
+        if tag=='programme':
+            channel=node.attrib.get('channel')
+            if channel in ids:
+                try:
+                    start=_xmltv_stamp(node.attrib['start']);end=_xmltv_stamp(node.attrib['stop'])
+                    title=next((x.text for x in node if x.tag.rsplit('}',1)[-1]=='title'),'')
+                    desc=next((x.text for x in node if x.tag.rsplit('}',1)[-1]=='desc'),'')
+                    result.setdefault(channel,[]).append(GuideEntry(start,end,clean_title(title,'Program'),programme_description(desc)))
+                except (ValueError,KeyError):pass
+        elif tag=='channel':
+            ident=node.attrib.get('id')
+            if ident in ids:
+                for x in node:
+                    if x.tag.rsplit('}',1)[-1]=='icon':
+                        icon=metadata_url(x.attrib.get('src'),base)
+                        if icon and _origin(icon)!=_origin(base) and contains_secrets(icon,_url_secrets(base)):continue
+                        if icon and icon not in icons.get(ident,()):
+                            icons.setdefault(ident,[]).append(icon)
+                            if len(icons[ident])>=3:break
+        else:continue
+        node.clear()
+        try:root.remove(node)
+        except ValueError:pass
+    return ({k:tuple(sorted(v,key=lambda e:e.start)) for k,v in result.items()},
+            {k:tuple(v) for k,v in icons.items()})
+
+def parse_xmltv(raw,ids,stop):
+    # Public parser API retained for callers/test fixtures.
+    return _parse_xmltv_metadata(raw,ids,stop)[0]
+
+
+ATTR=re.compile(r'([\w-]+)\s*=\s*(?:"([^"]*)"|([^\s,]+))')
+def _extinf(line):
+    quote_char=False
+    for i,c in enumerate(line):
+        if c=='"':quote_char=not quote_char
+        elif c==',' and not quote_char:
+            header,title=line[:i],line[i+1:];break
+    else:header,title=line,''
+    return ({m[1].lower():m[2] if m[2] is not None else m[3] for m in ATTR.finditer(header)},title)
+
+def media_format(address,explicit=''):
+    ext=str(explicit or urlsplit(address).path.rsplit('.',1)[-1]).lstrip('.').lower() if address or explicit else ''
+    return ext.upper() if ext in ('m3u8','ts','mp4','mkv','avi','mov','webm','mpeg','mpg','m4v','flv','wmv','mp3','aac') else ''
+
+def parse_m3u(text,location,stop):
+    entries=[];info=None;seen=set()
+    for line in text.splitlines():
+        _check(stop);line=line.strip()
+        if not line:continue
+        if line.startswith('#EXTINF:'):info=_extinf(line);continue
+        if line.startswith('#'):continue
+        if not line.startswith(('http://','https://')):
+            if location.startswith(('http://','https://')):line=urljoin(location,line)
+            else:continue
+        try:url(line)
+        except ValueError:continue
+        attr,title=info or ({},'');info=None
+        name=clean_title(title or attr.get('tvg-name'),'Stanica '+str(len(entries)+1))
+        group=clean_title(attr.get('group-title'),'Ostatné')
+        # Prefer explicit media attributes. For standard Xtream-generated
+        # playlists the documented live/movie/series account path is equally
+        # explicit; never infer type from an arbitrary file extension or title.
+        kind={'movie':'films','vod':'films','film':'films','series':'series','episode':'series','live':'live'}.get(str(attr.get('media-type',attr.get('type',''))).lower())
+        if kind is None:
+            parts=urlsplit(line).path.strip('/').split('/')
+            section=parts[-4].casefold() if len(parts)>=4 else ''
+            kind={'live':'live','movie':'films','series':'series'}.get(section,'live')
+        ident=entry_id(kind,line,title,group)
+        if ident in seen:continue
+        seen.add(ident)
+        entries.append(Entry(ident,name,kind,group,line,metadata_url(attr.get('tvg-logo',''),location),epg_id=attr.get('tvg-id','').strip(),description=programme_description(attr.get('description') or attr.get('tvg-description') or attr.get('plot')) if kind!='live' else '',media_format=media_format(line)))
+    return tuple(entries)
+
+class Xtream:
+    ACTIONS={'live':('get_live_categories','get_live_streams'),'films':('get_vod_categories','get_vod_streams'),'series':('get_series_categories','get_series')}
+    def __init__(self,account,fetch=_http):
+        self.account=account;self.fetch=fetch;self.base=account.address.rstrip('/');self.cache={};self._metadata=_XmltvMetadata(fetch);self._epg_action='get_short_epg'
+        if self.base.endswith('/player_api.php'):self.base=self.base[:-15]
+    def _api(self,action,stop,**params):
+        query=urlencode({'username':self.account.username,'password':self.account.password,'action':action,**params})
+        raw=self.fetch(self.base+'/player_api.php?'+query,stop)
+        try:data=json.loads(raw)
+        except (TypeError,ValueError):raise ProviderError('Server neposkytol platný zoznam.') from None
+        if isinstance(data,dict) and isinstance(data.get('user_info'),dict) and data['user_info'].get('auth') in (0,'0',False):raise ProviderError('Server odmietol prihlásenie.')
+        return data
+    @staticmethod
+    def _id(value):
+        if value is None or value=='':raise ProviderError('Chýba identifikátor položky.')
+        return str(value)
+    def _media_url(self,row,kind,ident):
+        explicit=next((row.get(x) for x in ('direct_source','stream_url','url') if isinstance(row.get(x),str) and row[x].startswith(('http://','https://'))),None)
+        if explicit:return url(explicit)
+        section={'live':'live','films':'movie','series':'series'}[kind]
+        ext=str(self.account.output if kind=='live' else row.get('container_extension') or '').lstrip('.')
+        if not re.fullmatch(r'[A-Za-z0-9]{1,10}',ext):return ''
+        # Only the provider's authorised account layout; no alternate URL guesses.
+        return (self.base+'/'+section+'/'+quote(self.account.username,safe='')+'/'+quote(self.account.password,safe='')+'/'+quote(ident,safe='')+'.'+ext)
+    def catalog(self,kind,stop):
+        if kind in self.cache:return self.cache[kind]
+        cat_method,list_method=self.ACTIONS[kind]
+        rows=self._api(list_method,stop)
+        try:categories=self._api(cat_method,stop)
+        except ProviderError:categories=[]
+        if not isinstance(rows,list):raise ProviderError('Server neposkytol zoznam položiek.')
+        cats={str(x.get('category_id')):clean_title(x.get('category_name'),'Ostatné') for x in categories if isinstance(x,dict)} if isinstance(categories,list) else {}
+        data=[];seen=set()
+        for row in rows:
+            _check(stop)
+            if not isinstance(row,dict):continue
+            try:
+                ident=self._id(row.get('series_id' if kind=='series' else 'stream_id',row.get('id')))
+                cid=entry_id(kind,ident);name=clean_title(row.get('name'),'Položka '+ident);group=cats.get(str(row.get('category_id')),'Ostatné')
+                if cid in seen:continue
+                media='' if kind=='series' else self._media_url(row,kind,ident)
+                data.append(Entry(cid,name,kind,group,media,_entry_artwork(row,self.base+'/',kind),ident,ident if kind=='series' else '',str(row.get('epg_channel_id') or row.get('tvg_id') or row.get('tvg-id') or '').strip(),programme_description(row.get('plot') or row.get('description') or row.get('overview')) if kind!='live' else '',media_format(media,row.get('container_extension'))))
+                seen.add(cid)
+            except (ValueError,TypeError):
+                continue
+        self.cache[kind]=tuple(data);return self.cache[kind]
+    def details(self,entry,stop):
+        if entry.kind=='films':
+            doc=self._api('get_vod_info',stop,vod_id=entry.provider_id)
+        elif entry.kind=='series' and entry.id.startswith('series:'):
+            doc=self._api('get_series_info',stop,series_id=entry.series_id)
+        else:return entry
+        if not isinstance(doc,dict):return entry
+        info=doc.get('info') if isinstance(doc.get('info'),dict) else {}
+        movie=doc.get('movie_data') if isinstance(doc.get('movie_data'),dict) else {}
+        from dataclasses import replace
+        return replace(entry,description=entry.description or programme_description(info.get('plot') or info.get('description') or info.get('overview') or movie.get('plot')),artwork_url=entry.artwork_url or metadata_url(info.get('movie_image') or info.get('cover_big') or info.get('cover') or movie.get('stream_icon') or '',self.base+'/'),media_format=entry.media_format or media_format('',movie.get('container_extension')))
+    def series(self,entry,stop):
+        doc=self._api('get_series_info',stop,series_id=entry.series_id)
+        seasons=doc.get('episodes',{}) if isinstance(doc,dict) else {}
+        out=[]
+        if isinstance(seasons,list):seasons={'1':seasons}
+        for season,rows in seasons.items() if isinstance(seasons,dict) else ():
+            for row in rows if isinstance(rows,list) else ():
+                _check(stop)
+                try:
+                    ident=self._id(row.get('id'));title=clean_title(row.get('title'),'Epizóda '+str(row.get('episode_num',ident)))
+                    out.append(Entry(entry_id('episode',entry.series_id,ident),title,'series','Séria '+str(season),self._media_url(row,'series',ident),metadata_url((row.get('info') or {}).get('movie_image') or entry.artwork_url,self.base+'/'),ident,entry.series_id,description=programme_description((row.get('info') or {}).get('plot') or (row.get('info') or {}).get('description') or row.get('plot')),media_format=media_format('',row.get('container_extension'))))
+                except (ValueError,TypeError,AttributeError):continue
+        return tuple(out)
+    def _sources(self):
+        return (self.account.xmltv or self.base+'/xmltv.php?'+urlencode({'username':self.account.username,'password':self.account.password}),)
+    def _ids(self,entry):
+        return {e.epg_id for e in self.cache.get('live',()) if e.epg_id}|{entry.epg_id}
+    def artwork_candidates(self,entry,stop):
+        if entry.kind!='live' or not entry.epg_id:return ()
+        return self._metadata.iter_icons(self._sources(),self._ids(entry),entry.epg_id,stop)
+    def artwork(self,entry,stop):
+        return tuple(self.artwork_candidates(entry,stop))
+    def guide(self,entry,stop):
+        if entry.kind!='live' or not entry.provider_id:return ()
+        now=int(time.time());result=()
+        # The two standard provider actions are equivalent metadata calls.
+        # Remember the working route per account but a channel with stale or
+        # absent rows may still work on the other route.
+        order=(self._epg_action, 'get_simple_data_table' if self._epg_action=='get_short_epg' else 'get_short_epg')
+        for action in order:
+            _check(stop)
+            params={'stream_id':entry.provider_id}
+            if action=='get_short_epg':params['limit']=8
+            try:doc=self._api(action,stop,**params)
+            except ProviderError:continue
+            batch=_nonexpired(_provider_events(doc,stop),now)
+            if any(x.start<=now<x.stop for x in batch):
+                self._epg_action=action;return batch
+            if not result:result=batch
+        if not entry.epg_id:return result
+        full=self._metadata.guide(self._sources(),self._ids(entry),entry.epg_id,stop)
+        if any(x.start<=now<x.stop for x in full):return full
+        return result or full
+
+def _provider_events(doc,stop):
+    from ..model import GuideEntry
+    rows=doc if isinstance(doc,list) else ()
+    if isinstance(doc,dict):
+        for key in ('epg_listings','listings','events','data','items','results'):
+            candidate=doc.get(key)
+            if isinstance(candidate,dict):candidate=candidate.get('epg_listings')
+            if isinstance(candidate,list) and candidate:
+                rows=candidate;break
+    server=doc.get('server_info') if isinstance(doc,dict) else None
+    zone=_provider_timezone((server or {}).get('timezone') if isinstance(server,dict) else None)
+    if zone is None and isinstance(doc,dict):zone=_provider_timezone(doc.get('timezone'))
+    result=[]
+    for row in rows:
+        try:
+            _check(stop)
+            if not isinstance(row,dict):continue
+            start=_short_epg_stamp(row.get('start_timestamp'),row.get('start') or row.get('time') or row.get('begin'),zone)
+            end=_short_epg_stamp(row.get('stop_timestamp') or row.get('end_timestamp'),row.get('end') or row.get('time_to') or row.get('stop'),zone)
+            title=_epg_text(row.get('title') or row.get('name') or row.get('epg_title'))
+            desc=_epg_text(row.get('description') or row.get('descr') or row.get('plot') or row.get('short_description'))
+            result.append(GuideEntry(start,end,clean_title(title,'Program'),programme_description(desc)))
+        except (TypeError,ValueError,AttributeError):continue
+    return tuple(sorted(result,key=lambda x:x.start))
+
+
+def _provider_timezone(value):
+    if not isinstance(value,str) or not value:return None
+    if value.upper() in ('UTC','GMT','Z'):return datetime.timezone.utc
+    if re.fullmatch(r'[+-]\d{2}:?\d{2}',value):
+        try:return datetime.datetime.strptime(value,'%z').tzinfo
+        except ValueError:return None
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(value)
+    except (ImportError,ValueError,KeyError,OSError):return None
+
+def _short_epg_stamp(epoch,value,zone):
+    # Numeric seconds are authoritative; tolerate ordinary milliseconds.
+    # A textual date must carry an offset or a declared provider timezone.
+    if isinstance(value,str) and re.fullmatch(r'\d{14}(?:\s*(?:[+-]\d{4}|Z))?',value.strip()):
+        compact=value.strip()
+    else:compact=''
+    for candidate in (epoch,None if compact else value):
+        try:
+            n=int(candidate)
+            if 4102444800<n<=4102444800000:n//=1000
+            if 0<n<=4102444800:return n
+        except (ValueError,TypeError,OverflowError):pass
+    if compact:
+        if len(compact)==14 and zone is not None:
+            return int(datetime.datetime.strptime(compact,'%Y%m%d%H%M%S').replace(tzinfo=zone).timestamp())
+        return _xmltv_stamp(compact)
+    if not isinstance(value,str):raise ValueError('Missing EPG time')
+    value=value.strip()
+    stamp=datetime.datetime.fromisoformat(value[:-1]+'+00:00' if value.endswith('Z') else value)
+    if stamp.tzinfo is None:
+        if zone is None:raise ValueError('Missing provider timezone')
+        stamp=stamp.replace(tzinfo=zone)
+    return int(stamp.timestamp())
+
+def _epg_text(value):
+    value=str(value or '')
+    try:
+        decoded=base64.b64decode(value,validate=True).decode('utf-8')
+        # Some plain four-character names are also syntactically valid base64.
+        if decoded and all(c.isprintable() or c in '\r\n\t' for c in decoded):return decoded
+    except (ValueError,UnicodeError):pass
+    return value

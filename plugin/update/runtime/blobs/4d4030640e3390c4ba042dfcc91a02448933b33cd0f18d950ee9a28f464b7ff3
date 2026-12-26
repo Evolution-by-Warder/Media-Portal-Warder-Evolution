@@ -1,0 +1,271 @@
+"""Portal data contracts. All user-visible source/row metadata is nonsecret."""
+from dataclasses import dataclass,field
+from typing import Tuple,Optional
+import re
+def safe_id(s):
+    if not isinstance(s,str) or not re.fullmatch(r"[a-zA-Z0-9._:-]{1,120}",s):raise ValueError("Invalid portal ID")
+    return s
+def display(s,limit=160):
+    if not isinstance(s,str) or len(s)>limit or any(ord(a)<32 for a in s):raise ValueError("Invalid portal label")
+    return s
+@dataclass(frozen=True)
+class Source:
+    id:str
+    module:str
+    label:str
+    subtitle:str
+    available:bool=True
+    def __post_init__(self):
+        safe_id(self.id);safe_id(self.module);display(self.label);display(self.subtitle)
+@dataclass(frozen=True)
+class Item:
+    id:str
+    title:str
+    subtitle:str=""
+    badge:str=""
+    extra:str=""
+    details:Tuple[Tuple[str,str],...]=()
+    enabled:bool=True
+    contexts:Tuple[str,...]=()
+    artwork:str=field(default='',repr=False)
+    language_code:str=''
+    country_code:str=''
+    description:str=''
+    def __post_init__(self):
+        safe_id(self.id)
+        for t in (self.title,self.subtitle,self.badge,self.extra):display(t)
+        display(self.description,1800)
+        if self.language_code and (not isinstance(self.language_code,str) or len(self.language_code)>6 or not re.fullmatch(r"[A-Z]{2,3}(?:[-/+ ][A-Z]{2,3})?|MULTI",self.language_code)):raise ValueError("Invalid language code")
+        if self.country_code and (not isinstance(self.country_code,str) or not re.fullmatch(r'[A-Z]{2}',self.country_code)):raise ValueError('Invalid explicit country code')
+        if len(self.details)>4:raise ValueError("Too many detail fields")
+        if not isinstance(self.contexts,tuple) or len(self.contexts)!=len(set(self.contexts)) or any(x not in ('epg','details','archive','sources','manage') for x in self.contexts):raise ValueError("Invalid item context")
+        for a,b in self.details:display(a,60);display(b)
+        if self.artwork and (not isinstance(self.artwork,str) or not re.fullmatch(r'/(?:[^/]+/)*warder-media-(?:recording-preview|youtube-preview|artwork|radio-logos)/[0-9a-f]{64}\.(?:jpg|png)',self.artwork)):raise ValueError('Invalid local preview artwork')
+@dataclass(frozen=True)
+class Page:
+    id:str
+    heading:str
+    subtitle:str
+    menu:Tuple[Item,...]
+    rows:Tuple[Item,...]
+    active_menu:str=""
+    status:str=""
+    fixture:bool=False
+    replace_current:bool=False
+    def __post_init__(self):
+        safe_id(self.id);display(self.heading);display(self.subtitle);display(self.status)
+        if type(self.replace_current) is not bool:raise ValueError('Invalid page replacement')
+        if len(self.menu)>12 or len(self.rows)>50000:raise ValueError("Portal page too large")
+        if len({a.id for a in self.menu})!=len(self.menu) or len({a.id for a in self.rows})!=len(self.rows):raise ValueError("Duplicate portal ID")
+        if self.active_menu and self.active_menu not in {a.id for a in self.menu}:raise ValueError("Invalid active menu")
+class Registry:
+    """Only factories are registered. No adapter is created until user chooses source."""
+    def __init__(self):self._factories={}
+    def register(self,module,factory):
+        safe_id(module)
+        if module in self._factories or not callable(factory):raise ValueError("Invalid module registration")
+        self._factories[module]=factory
+    def available(self,module):return module in self._factories
+    def create(self,source):
+        if not source.available or not self.available(source.module):raise ValueError("Source unavailable")
+        return self._factories[source.module](source)
+
+@dataclass(frozen=True)
+class GuideEntry:
+    start:int
+    stop:int
+    title:str
+    description:str=''
+    def __post_init__(self):
+        if type(self.start) is not int or type(self.stop) is not int or not 0<=self.start<self.stop<=4102444800:raise ValueError("Invalid guide time")
+        display(self.title);display(self.description,1800)
+@dataclass(frozen=True)
+class GuideSnapshot:
+    now:Optional[GuideEntry]=None
+    next:Optional[GuideEntry]=None
+@dataclass(frozen=True)
+class MediaSource:
+    """One resolved media address held privately. Only a trusted player adapter uses it."""
+    url:str=field(repr=False)
+    media_type:str='video'
+    headers:Tuple[Tuple[str,str],...]=field(default=(),repr=False)
+    public:bool=False
+    owner:object=field(default=None,repr=False,compare=False)
+    sequence:Tuple[object,...]=field(default=(),repr=False,compare=False)
+    epg_loader:object=field(default=None,repr=False,compare=False)
+    retry_loader:object=field(default=None,repr=False,compare=False)
+    camera:bool=False
+    frame_feed:object=field(default=None,repr=False,compare=False)
+    on_confirmed:object=field(default=None,repr=False,compare=False)
+    local_recording:bool=False
+    recording_metadata:object=field(default=None,repr=False,compare=False)
+    resume_position:int=0
+    resume_duration:int=0
+    on_progress:object=field(default=None,repr=False,compare=False)
+    previous_loader:object=field(default=None,repr=False,compare=False)
+    next_loader:object=field(default=None,repr=False,compare=False)
+    artwork_loader:object=field(default=None,repr=False,compare=False)
+    mark:str=''
+    service_type:int=4097
+    user_supplied:bool=False
+    video_channel:str=''
+    video_live:bool=False
+    video_audio_tracks:tuple=field(default=(),repr=False,compare=False)
+    video_audio_id:str=''
+    guide_snapshot:Optional[GuideSnapshot]=field(default=None,repr=False,compare=False)
+    local_file:bool=False
+    def __post_init__(self):
+        from urllib.parse import urlsplit
+        if type(self.local_file) is not bool:raise ValueError('Invalid local media scope')
+        if type(self.service_type) is not int or self.service_type not in (4097,5001,5002):raise ValueError('Invalid playback engine')
+        if not isinstance(self.url,str) or len(self.url)>8192 or any(ord(x)<(32 if self.local_file else 33) or ord(x)==127 for x in self.url) or '\\' in self.url:raise ValueError("Invalid media address")
+        try:p=urlsplit(self.url) if not self.local_file else None;port=p.port if p is not None else None
+        except ValueError:raise ValueError("Invalid media address") from None
+        if type(self.local_recording) is not bool:raise ValueError('Invalid recording scope')
+        if self.local_file:
+            from pathlib import Path
+            from .local_media import kind
+            path=Path(self.url)
+            if not path.is_absolute() or kind(path) not in ('audio','vod') or kind(path)!=self.media_type or self.public or self.user_supplied or self.local_recording or self.headers or self.owner or self.recording_metadata or self.frame_feed or self.camera or self.sequence or self.epg_loader or self.retry_loader or self.previous_loader or self.next_loader:raise ValueError('Invalid local media')
+        elif self.local_recording:
+            from .radio_recording.library import FileOwner,RecordingPreview
+            if not isinstance(self.owner,FileOwner) or self.owner.fd is None or self.url!=self.owner.path or self.media_type!='audio' or self.public or self.headers or self.sequence or self.on_confirmed or not isinstance(self.recording_metadata,RecordingPreview):raise ValueError('Invalid local recording')
+        elif self.recording_metadata is not None or p.scheme not in ('https','http') or not p.hostname or p.fragment or p.username is not None or p.password is not None or port==0:raise ValueError("Invalid source URL")
+        if type(self.public) is not bool:raise ValueError('Invalid source scope')
+        if self.owner is not None and not callable(getattr(self.owner,'close',None)):raise ValueError('Invalid source ownership')
+        if self.epg_loader is not None and not callable(self.epg_loader):raise ValueError('Invalid EPG loader')
+        if self.guide_snapshot is not None and not isinstance(self.guide_snapshot,GuideSnapshot):raise ValueError('Invalid guide snapshot')
+        if type(self.camera) is not bool or self.camera and not self.public:raise ValueError('Invalid camera scope')
+        if self.frame_feed is not None and (not self.camera or not callable(getattr(self.frame_feed,'poll',None)) or not callable(getattr(self.frame_feed,'close',None))):raise ValueError('Invalid frame feed')
+        if type(self.resume_position) is not int or type(self.resume_duration) is not int or not 0<=self.resume_position<=self.resume_duration<=172800 or (self.resume_position or self.resume_duration or self.on_progress is not None) and (self.media_type!='vod' and not self.local_file or not callable(self.on_progress)):raise ValueError('Invalid playback resume')
+        if self.on_confirmed is not None and not callable(self.on_confirmed):raise ValueError('Invalid playback confirmation callback')
+        if self.artwork_loader is not None and not callable(self.artwork_loader):raise ValueError('Invalid artwork loader')
+        display(self.mark,12);display(self.video_channel)
+        if type(self.video_live) is not bool:raise ValueError('Invalid video metadata')
+        if self.video_audio_tracks or self.video_audio_id:
+            if not self.public or self.service_type!=5002 or self.media_type!='video' or not isinstance(self.video_audio_tracks,tuple):raise ValueError('Invalid separate video audio')
+            from .youtube.vendor.resolver import validate_stream_url
+            ids=set();selected=False
+            for track in self.video_audio_tracks:
+                if not isinstance(track,tuple) or len(track)!=3:raise ValueError('Invalid audio track')
+                ident,name,url=track
+                if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}',ident) or ident in ids or not isinstance(name,str) or not name or len(name)>120 or not all(c.isprintable() for c in name) or '&suburi=' in url:raise ValueError('Invalid audio metadata')
+                validate_stream_url(url);ids.add(ident)
+                if ident==self.video_audio_id:selected=self.url.endswith('&suburi='+url)
+            if not selected:raise ValueError('No matching current audio track')
+        if self.next_loader is not None and (not self.public or not callable(self.next_loader)):raise ValueError('Invalid next video loader')
+        if self.previous_loader is not None and (not self.public or not callable(self.previous_loader)):raise ValueError('Invalid previous station loader')
+        if self.retry_loader is not None and (not self.public or not callable(self.retry_loader)):raise ValueError('Invalid alternate loader')
+        if not isinstance(self.sequence,tuple) or len(self.sequence)>50 or any(not isinstance(x,MediaSource) or x.owner is not None or x.sequence or x.retry_loader is not None or x.frame_feed is not None or x.on_confirmed is not None or x.local_recording or x.on_progress is not None or x.previous_loader is not None or x.next_loader is not None or x.artwork_loader is not None for x in self.sequence):raise ValueError('Invalid ordered clip sequence')
+        if self.media_type not in ('video','audio','hls','ts','vod'):raise ValueError("Invalid media type")
+        allowed={'User-Agent','Referer','Origin','Accept','Cookie','Authorization'}
+        if len(self.headers)>8 or any(k not in allowed or not isinstance(v,str) or len(v)>4096 or any(ord(c)<32 or ord(c)>126 for c in v) for k,v in self.headers):raise ValueError("Invalid media headers")
+@dataclass(frozen=True)
+class WorldPlaybackRequest:
+    """The selected station is known; only the player's worker resolves media."""
+    loader:object=field(repr=False,compare=False)
+    camera:bool=False
+    guide_snapshot:Optional[GuideSnapshot]=None
+    mark:str=''
+    # Unresolved requests carry no media URL or owner.
+    owner=None
+    media_type='video'
+    public=True
+    video_channel=''
+    video_live=False
+    artwork_loader=None
+    sequence=()
+    on_confirmed=None
+    on_progress=None
+    resume_position=0
+    resume_duration=0
+    retry_loader=None
+    previous_loader=None
+    next_loader=None
+    local_recording=False
+    epg_loader=None
+    def __post_init__(self):
+        if not callable(self.loader) or type(self.camera) is not bool:raise ValueError('Invalid World TV playback request')
+        if self.guide_snapshot is not None and not isinstance(self.guide_snapshot,GuideSnapshot):raise ValueError('Invalid guide snapshot')
+        display(self.mark,12)
+
+@dataclass(frozen=True)
+class FieldEdit:
+    key:str
+    value:str=field(repr=False)
+    secret:bool=True
+    limit:int=150
+    def __post_init__(self):
+        if self.key not in ('address','username','password','xmltv','name','import_path','mac','device_model','serial','serial_short','device_id','device_id2') or not isinstance(self.value,str) or not 1<=self.limit<=8192 or len(self.value)>self.limit or type(self.secret) is not bool:raise ValueError("Invalid field editor")
+@dataclass(frozen=True)
+class DeleteIPTVAccount:
+    key:str
+    def __post_init__(self):
+        if not re.fullmatch(r'[a-f0-9]{24}',self.key):raise ValueError('Invalid IPTV account selection')
+
+@dataclass(frozen=True)
+class DeleteRecording:
+    key:str
+    def __post_init__(self):
+        if not re.fullmatch(r'recording:[a-f0-9]{24}',self.key):raise ValueError('Invalid recording selection')
+
+@dataclass(frozen=True)
+class LocalDelete:
+    key:str
+    files:tuple=field(repr=False)
+    directory:tuple=field(repr=False)
+    def __post_init__(self):
+        if not isinstance(self.directory,tuple) or len(self.directory)!=2 or any(type(v) is not int for v in self.directory):raise ValueError('Invalid local deletion directory')
+        if not re.fullmatch(r'item:local:[a-f0-9]{32}',self.key) or not isinstance(self.files,tuple) or not self.files:raise ValueError('Invalid local deletion')
+        names=set()
+        for name,identity in self.files:
+            if not isinstance(name,str) or not name or name in ('.','..') or '/' in name or name in names or not isinstance(identity,tuple) or len(identity)!=5 or any(type(v) is not int for v in identity):raise ValueError('Invalid local deletion member')
+            names.add(name)
+
+@dataclass(frozen=True)
+class PlaybackSelection:
+    """Immutable exact list opened by the user; no address visible to UI."""
+    heading:str
+    rows:Tuple[Item,...]
+    selected_id:str
+    load:object=field(repr=False,compare=False)
+    guide:object=field(repr=False,compare=False)
+    more:object=field(default=None,repr=False,compare=False)
+    artwork:object=field(default=None,repr=False,compare=False)
+    auto_next:bool=False
+    def __post_init__(self):
+        if type(self.auto_next) is not bool:raise ValueError('Invalid playlist mode')
+        display(self.heading);safe_id(self.selected_id)
+        if not isinstance(self.rows,tuple) or not any(r.id==self.selected_id and r.enabled for r in self.rows) or not callable(self.load) or not callable(self.guide) or self.more is not None and not callable(self.more) or self.artwork is not None and not callable(self.artwork):raise ValueError('Invalid playback list')
+
+@dataclass(frozen=True)
+class Action:
+    """UI command, not a row. The UI never serializes or displays private payload."""
+    kind:str
+    title:str
+    payload:object=field(default=None,repr=False)
+    selection:Optional[PlaybackSelection]=field(default=None,repr=False,compare=False)
+    def __post_init__(self):
+        display(self.title)
+        if self.selection is not None and (self.kind!='play' or not isinstance(self.selection,PlaybackSelection)):raise ValueError('Invalid playback list context')
+        if self.kind=='play':
+            if not isinstance(self.payload,(MediaSource,WorldPlaybackRequest)):raise ValueError("Invalid playback action")
+        elif self.kind=='search':
+            if self.payload not in (None,'youtube_playlist'):raise ValueError("Invalid search action")
+        elif self.kind in ('record_radio','radio_cache_clear'):
+            if self.payload is not None:raise ValueError('Invalid recording control')
+        elif self.kind=='delete_iptv_account':
+            if not isinstance(self.payload,DeleteIPTVAccount):raise ValueError('Invalid account deletion')
+        elif self.kind=='local_delete':
+            if not isinstance(self.payload,LocalDelete):raise ValueError('Invalid local deletion action')
+        elif self.kind=='local_info':
+            if not isinstance(self.payload,tuple) or any(not isinstance(v,str) or len(v)>2200 for v in self.payload):raise ValueError('Invalid local media information')
+        elif self.kind=='delete_recording':
+            if not isinstance(self.payload,DeleteRecording):raise ValueError('Invalid deletion action')
+        elif self.kind in ('youtube_account','youtube_notice','youtube_subscription_login'):
+            if self.payload is not None:raise ValueError('Invalid YouTube action')
+        elif self.kind=='youtube_info':
+            if not isinstance(self.payload,tuple) or any(not isinstance(x,str) or len(x)>2200 for x in self.payload):raise ValueError('Invalid video information')
+        elif self.kind=='edit':
+            if not isinstance(self.payload,FieldEdit):raise ValueError("Invalid edit action")
+        else:raise ValueError("Unknown portal action")

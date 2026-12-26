@@ -1,0 +1,321 @@
+"""User-authorized Ministra/Stalker sessions; no account discovery or generated device identities."""
+from urllib.parse import urlsplit,urlunsplit,urlencode,quote
+from urllib.request import build_opener,Request,HTTPRedirectHandler
+from urllib.error import HTTPError
+from threading import RLock
+import json,time,re
+from .accounts import url,clean_title
+from .providers import (Entry,ProviderError,_check,_origin,entry_id,metadata_url,_entry_artwork,
+    programme_description,_XmltvMetadata,_provider_events,_nonexpired,media_format,account_secrets,contains_secrets)
+
+class UnsupportedEndpoint(ProviderError):pass
+class SessionExpired(ProviderError):pass
+class AccessDenied(ProviderError):pass
+
+def _portal_fetch(address,stop,*,headers,limit=64*1024*1024):
+    _check(stop)
+    class Redirect(HTTPRedirectHandler):
+        def redirect_request(self,req,fp,code,msg,headers,newurl):
+            if _origin(newurl)!=_origin(req.full_url):
+                raise ProviderError('Stalker: server presmeroval prihlásenie na inú adresu.')
+            return super().redirect_request(req,fp,code,msg,headers,newurl)
+    try:
+        req=Request(url(address),headers=headers)
+        with build_opener(Redirect()).open(req,timeout=15) as stream:
+            chunks=[];size=0
+            while True:
+                _check(stop);part=stream.read(128*1024)
+                if not part:break
+                size+=len(part)
+                if size>limit:raise ProviderError('Zoznam je príliš veľký.')
+                chunks.append(part)
+            return b''.join(chunks)
+    except HTTPError as exc:
+        if exc.code in (404,405,501):raise UnsupportedEndpoint('Stalker: požadovaná funkcia nie je dostupná.') from None
+        if exc.code==401:raise SessionExpired('Stalker: relácia vypršala.') from None
+        if exc.code==403:raise AccessDenied('Stalker: server odmietol prihlásenie.') from None
+        raise ProviderError('Server neposkytol požadovaný zoznam.') from None
+    except (InterruptedError,ProviderError):raise
+    except (OSError,ValueError):raise ProviderError('Server neposkytol požadovaný zoznam.') from None
+
+def _endpoints(address):
+    p=urlsplit(address);path=p.path.rstrip('/')
+    if path.lower().endswith('.php'):
+        return (address,)
+    root=path[:-2] if path.endswith('/c') else path
+    return tuple(urlunsplit((p.scheme,p.netloc,root+x,'','')) for x in ('/server/load.php','/portal.php'))
+
+def _rows(doc):
+    if isinstance(doc,list):return doc
+    if isinstance(doc,dict):
+        for key in ('data','items','channels','results'):
+            if isinstance(doc.get(key),list):return doc[key]
+    return None
+
+def _id(row,*keys):
+    for k in keys:
+        v=row.get(k)
+        if isinstance(v,(str,int)) and not isinstance(v,bool) and str(v):return str(v)
+    return ''
+
+def _series_record(row):
+    return row.get('is_series') in (1,'1',True) or bool(isinstance(row.get('series'),list) and row['series']) or bool(row.get('episodes'))
+
+def _command(row):
+    # A provider command is data, never a command to execute.
+    for k in ('cmd','command','stream_url','url'):
+        v=row.get(k)
+        if isinstance(v,str) and v and len(v)<=8192 and not any(ord(c)<32 for c in v):
+            return v
+    return ''
+
+def _playable(value):
+    if isinstance(value,dict):value=_command(value)
+    if not isinstance(value,str):return ''
+    value=value.strip()
+    for prefix in ('ffmpeg ','ffrt ','auto ','ffplay '):
+        if value.startswith(prefix):value=value[len(prefix):].strip();break
+    if any(c in value for c in ('|','\\','"',"'",';','`')):return ''
+    try:return url(value)
+    except (TypeError,ValueError):return ''
+
+class Stalker:
+    def __init__(self,account,fetch=None,xmltv_fetch=None):
+        self.account=account;self.fetch=fetch or _portal_fetch;self.xmltv_fetch=xmltv_fetch
+        self.endpoints=_endpoints(account.address);self.endpoint='';self._token='';self._profile={};self._lock=RLock()
+        self.cache={};self.commands={};self.category_cache={};self.page_cache={};self.series_route='series';self._metadata=_XmltvMetadata(xmltv_fetch) if xmltv_fetch else None
+        p=urlsplit(account.address);path=p.path.rstrip('/')
+        if path.endswith('/c'):path=path[:-2]
+        elif path.endswith('/server/load.php'):path=path[:-len('/server/load.php')]
+        elif path.endswith('.php'):path=path.rsplit('/',1)[0]
+        self.base=urlunsplit((p.scheme,p.netloc,path+'/','',''))
+    def _headers(self,token=''):
+        headers={'User-Agent':'Warder Media Portal','Accept':'application/json','Cookie':'mac='+quote(self.account.mac,safe='')}
+        if token:headers['Authorization']='Bearer '+token
+        return headers
+    def _request(self,endpoint,bearer,typ,action,stop,**params):
+        _check(stop)
+        raw=self.fetch(endpoint+'?'+urlencode({'type':typ,'action':action,'JsHttpRequest':'1-xml',**params}),stop,headers=self._headers(bearer))
+        try:doc=json.loads(raw)
+        except (ValueError,TypeError):raise UnsupportedEndpoint('Stalker: server neposkytol platnú odpoveď.') from None
+        if not isinstance(doc,dict):raise UnsupportedEndpoint('Stalker: server neposkytol platnú odpoveď.')
+        payload=doc.get('js',doc)
+        def error(obj):
+            if not isinstance(obj,dict):return
+            status=str(obj.get('status','')).lower();msg=str(obj.get('error','')).lower()
+            if status in ('401','expired','token_expired') or msg in ('token expired','invalid token','session expired'):
+                raise SessionExpired('Stalker: relácia vypršala.')
+            if status in ('403','denied','unauthorized','blocked','disabled') or obj.get('auth') in (0,'0',False) or msg in ('access denied','not authorized','unauthorized','forbidden','account expired'):
+                raise AccessDenied('Stalker: server odmietol prihlásenie.')
+        error(doc);error(payload)
+        if isinstance(payload,str) and payload.strip().lower() in ('authorization failed','access denied','not authorized','unauthorized'):
+            raise AccessDenied('Stalker: server odmietol prihlásenie.')
+        return payload
+    def _session(self,stop):
+        if self._token:return
+        # Only the configured URL and its documented sibling API endpoints.
+        for endpoint in self.endpoints:
+            try:hello=self._request(endpoint,'','stb','handshake',stop,token='')
+            except UnsupportedEndpoint:continue
+            token=hello.get('token') if isinstance(hello,dict) else None
+            if not isinstance(token,str) or not token or len(token)>4096 or any(ord(c)<33 or ord(c)>126 for c in token):
+                raise AccessDenied('Stalker: server odmietol prihlásenie.')
+            profile_fields={}
+            for key,attr in [('stb_type','device_model'),('sn','serial'),('device_id','device_id'),('device_id2','device_id2')]:
+                value=getattr(self.account,attr) or (self.account.serial_short if attr=='serial' else '')
+                if value:profile_fields[key]=value
+            # Explicit, provider-authorized device fields only; do not generate
+            # device serials, fake firmware fingerprints or evade a rejection.
+            profile=self._request(endpoint,token,'stb','get_profile',stop,**profile_fields)
+            if not isinstance(profile,dict) or not profile or str(profile.get('status','')).lower() in ('0','false','inactive'):
+                raise AccessDenied('Stalker: server odmietol prihlásenie.')
+            self.endpoint=endpoint;self._token=token;self._profile=profile;return
+        raise UnsupportedEndpoint('Stalker: požadovaná funkcia nie je dostupná.')
+    def _api(self,typ,action,stop,**params):
+        with self._lock:
+            _check(stop);self._session(stop);endpoint,token=self.endpoint,self._token
+        # The authenticated network request is outside the session lock.
+        # A stalled EPG/logo request cannot delay a selected stream link.
+        try:return self._request(endpoint,token,typ,action,stop,**params)
+        except SessionExpired:
+            # One renewal only on an explicit session-expiry response, not
+            # access denial. Concurrent workers reuse the renewed session.
+            with self._lock:
+                if self._token==token:self._token='';self._profile={}
+                self._session(stop);endpoint,token=self.endpoint,self._token
+            return self._request(endpoint,token,typ,action,stop,**params)
+    def _categories(self,typ,stop):
+        if typ in self.category_cache:return self.category_cache[typ]
+        action='get_genres' if typ=='itv' else 'get_categories'
+        try:doc=self._api(typ,action,stop)
+        except UnsupportedEndpoint:return {}
+        rows=_rows(doc) or []
+        result={_id(r,'id','category_id','genre_id'):clean_title(r.get('title') or r.get('name'),'Ostatné') for r in rows if isinstance(r,dict) and _id(r,'id','category_id','genre_id')}
+        self.category_cache[typ]=result;return result
+    def _paged(self,typ,stop,**params):
+        # Return complete finite provider pagination, not a silently clipped list.
+        seen=set();rows=[];page=1
+        while page<=1000:
+            _check(stop);doc=self._api(typ,'get_ordered_list',stop,p=page,**params);batch=_rows(doc)
+            if batch is None:raise ProviderError('Server neposkytol platný zoznam.')
+            if not batch:return rows
+            added=0
+            for record in batch:
+                if not isinstance(record,dict):continue
+                key=(_id(record,'id','ch_id','stream_id','movie_id','series_id'),_command(record))
+                if key in seen:continue
+                seen.add(key);rows.append(record);added+=1
+            if not added:return rows
+            if isinstance(doc,dict):
+                try:
+                    if int(doc.get('total_items',0))>0 and len(rows)>=int(doc['total_items']):return rows
+                except (TypeError,ValueError):pass
+            elif isinstance(doc,list):return rows
+            page+=1
+        raise ProviderError('Zoznam je príliš veľký.')
+    def catalog(self,kind,stop):
+        if kind in self.cache:return self.cache[kind]
+        typ={'live':'itv','films':'vod','series':'series'}[kind]
+        cats=self._categories(typ,stop)
+        if kind=='live':
+            try:rows=_rows(self._api(typ,'get_all_channels',stop))
+            except UnsupportedEndpoint:rows=None
+            if not rows:rows=self._paged(typ,stop,genre='*')
+        else:
+            if kind=='series' and self.series_route=='vod':typ='vod'
+            try:rows=self._paged(typ,stop,category='*',**({'series':'1'} if kind=='series' and typ=='vod' else {}))
+            except UnsupportedEndpoint:rows=[]
+            if kind=='series' and typ=='series' and not rows:
+                typ='vod'
+                try:rows=self._paged(typ,stop,category='*',series='1')
+                except UnsupportedEndpoint:rows=[]
+                self.series_route='vod'
+                cats=self._categories(typ,stop)
+        self.cache[kind]=self._entries(kind,typ,rows,cats,stop);return self.cache[kind]
+    def _entries(self,kind,typ,rows,cats,stop):
+        output=[];seen=set()
+        for row in rows:
+            _check(stop)
+            if not isinstance(row,dict):continue
+            ident=_id(row,'id','ch_id','stream_id','movie_id','series_id')
+            if not ident:continue
+            eid=entry_id(kind,ident);cmd=_command(row)
+            if eid in seen:continue
+            if kind=='films' and _series_record(row):continue
+            if kind=='series' and typ=='vod' and not _series_record(row):continue
+            if not cmd and kind!='series':continue
+            seen.add(eid);self.commands[eid]=(typ,cmd,row)
+            group_id=_id(row,'tv_genre_id','genre_id','category_id','category')
+            name=clean_title(row.get('name') or row.get('title'),'Položka '+ident)
+            artwork=_entry_artwork(row,self.base,kind) or metadata_url(row.get('screenshot') or row.get('picture'),self.base)
+            epg_id=_id(row,'xmltv_id','tvg_id','epg_channel_id')
+            # address is a harmless opaque marker for native playable-row
+            # navigation; resolve only selected item, never pass marker to player.
+            address=('stalker:'+eid) if cmd and kind!='series' else ''
+            output.append(Entry(eid,name,kind,cats.get(group_id,clean_title(row.get('category_name') or row.get('genre_title'),'Ostatné')),address,artwork,ident,ident if kind=='series' else '',epg_id,programme_description(row.get('description') or row.get('plot')) if kind!='live' else '',media_format('',row.get('container_extension'))))
+        return tuple(output)
+    def category_index(self,kind,stop):
+        typ='vod' if kind=='films' or self.series_route=='vod' else 'series'
+        cats=self._categories(typ,stop)
+        if kind=='series' and typ=='series' and not cats:
+            self.series_route='vod';cats=self._categories('vod',stop)
+        return cats
+    def category_page(self,kind,category,page,stop):
+        key=(kind,category,page)
+        if key in self.page_cache:return self.page_cache[key]
+        typ='vod' if kind=='films' or self.series_route=='vod' else 'series'
+        try:doc=self._api(typ,'get_ordered_list',stop,category=category,p=page,**({'series':'1'} if kind=='series' and typ=='vod' else {}))
+        except UnsupportedEndpoint:doc=[]
+        if kind=='series' and typ=='series' and page==1 and not _rows(doc):
+            # Shared VOD catalogues label their series; never reinterpret an
+            # unmarked film as an episode or switch after access denial.
+            typ='vod'
+            try:doc=self._api(typ,'get_ordered_list',stop,category=category,p=page,series='1')
+            except UnsupportedEndpoint:return (),False
+            self.series_route='vod'
+        rows=_rows(doc)
+        if rows is None:raise ProviderError('Server neposkytol platný zoznam.')
+        entries=self._entries(kind,typ,rows,self._categories(typ,stop),stop)
+        more=bool(rows) and isinstance(doc,dict)
+        if more:
+            try:total=int(doc.get('total_items',0));per=int(doc.get('max_page_items') or len(rows));more=page*per<total if total>0 and per>0 else more
+            except (TypeError,ValueError):pass
+        # A portal returning the same list regardless of p must not create
+        # endless pages. Keep the provider's actual page, never fabricate rows.
+        previous=self.page_cache.get((kind,category,page-1))
+        if previous and tuple(e.id for e in previous[0])==tuple(e.id for e in entries):entries=();more=False
+        value=(entries,more);self.page_cache[key]=value;return value
+    def series(self,entry,stop):
+        typ,cmd,row=self.commands[entry.id];out=[]
+        # Provider may expose an explicit episode list, or a series details API.
+        episodes=row.get('episodes') or row.get('series')
+        if not isinstance(episodes,list) or not episodes:
+            try:data=self._api(typ,'get_series_info',stop,series_id=entry.provider_id)
+            except UnsupportedEndpoint:return ()
+            episodes=_rows(data)
+            if episodes is None and isinstance(data,dict):episodes=data.get('episodes')
+        if isinstance(episodes,dict):
+            episodes=[dict(r,season=k) for k,rs in episodes.items() if isinstance(rs,list) for r in rs if isinstance(r,dict)]
+        for ep in episodes or ():
+            _check(stop)
+            if isinstance(ep,(str,int)) and not isinstance(ep,bool) and str(ep).isdigit() and cmd:
+                ep={'id':str(ep),'episode_num':str(ep),'_series_parameter':str(ep)}
+            if not isinstance(ep,dict):continue
+            eid=_id(ep,'id','episode_id','episode_num');command=_command(ep)
+            if not command and cmd and _id(ep,'episode_num','episode'):
+                ep=dict(ep,_series_parameter=_id(ep,'episode_num','episode'));command=cmd
+            if ep.get('_series_parameter') and not command:command=cmd
+            if not eid or not command:continue
+            ident=entry_id('episode',entry.series_id,eid);self.commands[ident]=(typ,command,ep)
+            out.append(Entry(ident,clean_title(ep.get('name') or ep.get('title'),'Epizóda '+eid),'series','Séria '+str(ep.get('season') or '1'),'stalker:'+ident,_entry_artwork(ep,self.base,'series') or entry.artwork_url,eid,entry.series_id))
+        return tuple(out)
+    def resolve(self,entry,stop):
+        try:typ,cmd,row=self.commands[entry.id]
+        except KeyError:raise ProviderError('Server neposkytol prehrávací odkaz ani formát súboru.') from None
+        if not cmd:raise ProviderError('Server neposkytol prehrávací odkaz ani formát súboru.')
+        params={'cmd':cmd}
+        if row.get('_series_parameter'):params['series']=str(row['_series_parameter'])
+        doc=self._api(typ,'create_link',stop,**params)
+        address=_playable(doc)
+        if not address:raise ProviderError('Server neposkytol prehrávací odkaz ani formát súboru.')
+        # Provider-generated signed playback URL may target a CDN. Never
+        # attach the account cookie/Bearer to the CDN or rewrite the URL.
+        # An exact authenticated create_link URL may itself include a provider
+        # issued device identifier; that is the server-selected playable URL,
+        # not a credential copied by the client onto a different destination.
+        if _origin(address)!=_origin(self.account.address) and contains_secrets(address,(self._token,)):
+            raise ProviderError('Stalker: server presmeroval prihlásenie na inú adresu.')
+        return address
+    def guide(self,entry,stop):
+        if entry.kind!='live' or not entry.provider_id:return ()
+        now=int(time.time());result=()
+        for action,args in [('get_short_epg',{'ch_id':entry.provider_id,'size':8}),('get_epg_info',{'ch_id':entry.provider_id,'period':5})]:
+            try:doc=self._api('itv',action,stop,**args)
+            except UnsupportedEndpoint:continue
+            except ProviderError:return result
+            if isinstance(doc,dict) and isinstance(doc.get('data'),dict):doc=doc['data']
+            if isinstance(doc,dict) and entry.provider_id in doc:doc=doc[entry.provider_id]
+            rows=_rows(doc)
+            if rows is None:rows=doc if isinstance(doc,list) else None
+            if rows is None:continue
+            # Reject rows explicitly identified as another channel.
+            rows=[r for r in rows if isinstance(r,dict) and all(str(r[k])==entry.provider_id for k in ('ch_id','channel_id') if r.get(k) is not None)]
+            payload={'data':[dict(r,start_timestamp=r.get('start_timestamp') or r.get('start_ts'),stop_timestamp=r.get('stop_timestamp') or r.get('end_timestamp') or r.get('stop_ts'),start=r.get('start') or r.get('time') or r.get('start_time'),end=r.get('end') or r.get('time_to') or r.get('stop') or r.get('end_time')) for r in rows],'timezone':self._profile.get('timezone')}
+            batch=_nonexpired(_provider_events(payload,stop),now)
+            if any(e.start<=now<e.stop for e in batch):return batch
+            if not result:result=batch
+        if self.account.xmltv and self._metadata and entry.epg_id:
+            data=self._metadata.guide((self.account.xmltv,),{e.epg_id for e in self.cache.get('live',()) if e.epg_id}|{entry.epg_id},entry.epg_id,stop)
+            if any(e.start<=now<e.stop for e in data):return data
+            return result or data
+        return result
+    def artwork_candidates(self,entry,stop):
+        if self.account.xmltv and self._metadata and entry.epg_id:
+            return self._metadata.iter_icons((self.account.xmltv,),{e.epg_id for e in self.cache.get('live',()) if e.epg_id}|{entry.epg_id},entry.epg_id,stop)
+        return ()
+    def artwork(self,entry,stop):return tuple(self.artwork_candidates(entry,stop))
+    def fetch_art(self,address,limit,stop):
+        if _origin(address)!=_origin(self.account.address):raise ProviderError('Stalker: server presmeroval prihlásenie na inú adresu.')
+        with self._lock:
+            self._session(stop);headers=self._headers(self._token)
+        return self.fetch(address,stop,headers=headers,limit=limit)
