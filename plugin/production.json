@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "product": "MediaPortal",
+  "release": {
+    "version": "1.0.0",
+    "tag": "v1.0.0",
+    "url": "https://github.com/Evolution-by-Warder/Media-Portal-Warder-Evolution/releases/download/v1.0.0/enigma2-plugin-extensions-mediaportal-warder-evolution_1.0.0_all.ipk",
+    "sha256": "a79588a105399ca0447ede1d3ab2145915054cfba007f7cae5cfea5b6fa687b7",
+    "bytes": 9076258,
+    "release_url": "https://github.com/Evolution-by-Warder/Media-Portal-Warder-Evolution/releases/tag/v1.0.0",
+    "notes": "Media Portal brings together IPTV, YouTube, World TV, webcams, Radio and Media Player. Independent display language, consistent design and incremental module updates. Installation migrates settings from the previous Radio, YouTube and Live TV plugins, removes the old plugins and automatically restarts the GUI.",
+    "notes_i18n": {
+      "sk": "Media Portal spája IPTV, YouTube, World TV, Webkamery, Rádio a Media Player. Voľba jazyka nezávislá od systému, jednotná grafika a prírastkové aktualizácie modulov. Pri inštalácii sa prenesú nastavenia pôvodného Rádia, YouTube a Live TV, odstránia sa staré pluginy a GUI sa automaticky reštartuje.",
+      "en": "Media Portal brings together IPTV, YouTube, World TV, webcams, Radio and Media Player. Independent display language, consistent design and incremental module updates. Installation migrates settings from the previous Radio, YouTube and Live TV plugins, removes the old plugins and automatically restarts the GUI.",
+      "de": "Media Portal vereint IPTV, YouTube, World TV, Webcams, Radio und Media Player. Unabhängige Anzeigesprache, einheitliche Gestaltung und inkrementelle Modulaktualisierungen. Die Installation übernimmt die Einstellungen von Radio, YouTube und Live TV, entfernt die alten Plugins und startet die GUI automatisch neu.",
+      "ru": "Media Portal объединяет IPTV, YouTube, World TV, веб-камеры, радио и медиаплеер. Отдельный язык интерфейса, единое оформление и обновление изменённых компонентов. При установке переносятся настройки прежних плагинов Радио, YouTube и Live TV, старые плагины удаляются, а графический интерфейс автоматически перезапускается.",
+      "al": "Media Portal bashkon IPTV, YouTube, World TV, kamerat në internet, radion dhe Media Player. Gjuhë e pavarur e ndërfaqes, pamje e njëtrajtshme dhe përditësime të pjesshme të moduleve. Instalimi migron cilësimet e Radio, YouTube dhe Live TV, heq shtojcat e vjetra dhe rinis automatikisht ndërfaqen.",
+      "cs": "Media Portal spojuje IPTV, YouTube, World TV, webkamery, Rádio a Media Player. Nezávislá volba jazyka, jednotná grafika a přírůstkové aktualizace modulů. Instalace přenese nastavení původního Rádia, YouTube a Live TV, odstraní staré pluginy a automaticky restartuje GUI.",
+      "el": "Το Media Portal συνδυάζει IPTV, YouTube, World TV, διαδικτυακές κάμερες, ραδιόφωνο και Media Player. Ανεξάρτητη γλώσσα διεπαφής, ενιαία εμφάνιση και τμηματικές ενημερώσεις μονάδων. Η εγκατάσταση μεταφέρει τις ρυθμίσεις των παλιών Radio, YouTube και Live TV, αφαιρεί τα παλιά πρόσθετα και επανεκκινεί αυτόματα το γραφικό περιβάλλον.",
+      "es": "Media Portal reúne IPTV, YouTube, World TV, cámaras web, radio y reproductor multimedia. Idioma de interfaz independiente, diseño uniforme y actualizaciones incrementales de módulos. La instalación migra los ajustes de Radio, YouTube y Live TV, elimina los complementos antiguos y reinicia automáticamente la interfaz gráfica.",
+      "et": "Media Portal ühendab IPTV, YouTube'i, World TV, veebikaamerad, raadio ja meediamängija. Eraldi kasutajaliidese keel, ühtne kujundus ja moodulite järkjärgulised uuendused. Paigaldus teisaldab Radio, YouTube ja Live TV sätted, eemaldab vanad pluginad ning taaskäivitab automaatselt graafilise liidese.",
+      "fa": "Media Portal شامل IPTV، YouTube، World TV، دوربین‌های وب، رادیو و پخش‌کنندهٔ رسانه است. زبان مستقل رابط، طراحی یکپارچه و به‌روزرسانی افزایشی ماژول‌ها. نصب، تنظیمات رادیو، یوتیوب و تلویزیون زنده را منتقل می‌کند، افزونه‌های قدیمی را حذف می‌کند و رابط گرافیکی را خودکار راه‌اندازی مجدد می‌کند.",
+      "fr": "Media Portal réunit IPTV, YouTube, World TV, webcams, radio et lecteur multimédia. Langue d'interface indépendante, design uniforme et mises à jour incrémentales des modules. L’installation migre les réglages des anciens modules Radio, YouTube et Live TV, les supprime et redémarre automatiquement l’interface graphique.",
+      "hu": "A Media Portal egyesíti az IPTV-t, a YouTube-ot, a World TV-t, a webkamerákat, a rádiót és a médialejátszót. Független felületnyelv, egységes megjelenés és modulonkénti növekményes frissítések. A telepítés átviszi a korábbi Rádió, YouTube és Live TV beállításait, eltávolítja a régi bővítményeket és automatikusan újraindítja a grafikus felületet.",
+      "it": "Media Portal riunisce IPTV, YouTube, World TV, webcam, radio e lettore multimediale. Lingua dell'interfaccia indipendente, design uniforme e aggiornamenti incrementali dei moduli. L’installazione migra le impostazioni di Radio, YouTube e Live TV, rimuove i vecchi plugin e riavvia automaticamente l’interfaccia grafica.",
+      "lt": "Media Portal sujungia IPTV, YouTube, World TV, internetines kameras, radiją ir medijos leistuvą. Atskira sąsajos kalba, vienodas dizainas ir inkrementiniai modulių atnaujinimai. Diegimas perkelia ankstesnių Radio, YouTube ir Live TV nustatymus, pašalina senus papildinius ir automatiškai paleidžia grafinę sąsają iš naujo.",
+      "nl": "Media Portal bundelt IPTV, YouTube, World TV, webcams, radio en mediaspeler. Onafhankelijke interfacetaal, uniforme vormgeving en incrementele module-updates. De installatie migreert instellingen van Radio, YouTube en Live TV, verwijdert de oude plug-ins en herstart de grafische interface automatisch.",
+      "pl": "Media Portal łączy IPTV, YouTube, World TV, kamery internetowe, radio i odtwarzacz multimediów. Niezależny język interfejsu, jednolita grafika i przyrostowe aktualizacje modułów. Instalacja przenosi ustawienia poprzednich wtyczek Radio, YouTube i Live TV, usuwa je i automatycznie restartuje interfejs graficzny.",
+      "pt": "Media Portal reúne IPTV, YouTube, World TV, câmaras web, rádio e leitor multimédia. Idioma independente da interface, design uniforme e atualizações incrementais dos módulos. A instalação migra as definições de Rádio, YouTube e Live TV, remove os plugins antigos e reinicia automaticamente a interface gráfica.",
+      "ro": "Media Portal reunește IPTV, YouTube, World TV, camere web, radio și player multimedia. Limbă independentă a interfeței, design unitar și actualizări incrementale ale modulelor. Instalarea transferă setările Radio, YouTube și Live TV, elimină vechile pluginuri și repornește automat interfața grafică.",
+      "tr": "Media Portal; IPTV, YouTube, World TV, web kameraları, radyo ve medya oynatıcıyı bir araya getirir. Bağımsız arayüz dili, ortak tasarım ve artımlı modül güncellemeleri. Kurulum önceki Radyo, YouTube ve Live TV ayarlarını taşır, eski eklentileri kaldırır ve grafik arayüzü otomatik olarak yeniden başlatır.",
+      "zh": "Media Portal 集成 IPTV、YouTube、World TV、网络摄像头、广播及媒体播放器。支持独立界面语言、统一设计和模块增量更新。 安装时迁移旧版 Radio、YouTube 和 Live TV 的设置，删除旧插件并自动重启图形界面。"
+    },
+    "warder_signature": {
+      "manifest_b64": "eyJiYWxpayI6ImVuaWdtYTItcGx1Z2luLWV4dGVuc2lvbnMtbWVkaWFwb3J0YWwtd2FyZGVyLWV2b2x1dGlvbiIsImNvbW1pdCI6IjVlYjJhNDY2Y2Y2ZjdmNjI2NDUwZTU0MTNmZjMyZjBiMTc3MTgzZDQiLCJrYW5hbCI6InN0YWJsZSIsInByb2pla3QiOiJFdm9sdXRpb24tYnktV2FyZGVyL01lZGlhLVBvcnRhbC1XYXJkZXItRXZvbHV0aW9uIiwic2NoZW1hIjoxLCJzaGEyNTYiOiJhNzk1ODhhMTA1Mzk5Y2EwNDQ3ZWRlMWQzYWIyMTQ1OTE1MDU0Y2ZiYTAwN2Y3Y2FlNWNmZWE1YjZmYTY4N2I3IiwidmVyemlhIjoiMS4wLjAiLCJ2ZXJ6aWFfYmFsaWthIjoiMS4wLjAtMSJ9Cg==",
+      "podpis_b64": "sG6pJhm5g+w0AJ5wlLgwVa3po+/4n0mVKPSg0CrF7NjZVat7WWFxPnMuS4EuaZB/3Bk84wSNH+GCaSexVbbKCg=="
+    }
+  },
+  "source_repository": "Evolution-by-Warder/Trezor",
+  "source_commit": "5eb2a466cf6f7f626450e5413ff32f0b177183d4",
+  "package_source_commit": "5eb2a466cf6f7f626450e5413ff32f0b177183d4",
+  "package": "enigma2-plugin-extensions-mediaportal-warder-evolution"
+}
