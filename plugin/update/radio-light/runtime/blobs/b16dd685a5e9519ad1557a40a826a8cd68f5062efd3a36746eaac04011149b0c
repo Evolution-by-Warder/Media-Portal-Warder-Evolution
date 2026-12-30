@@ -1,0 +1,188 @@
+"""Native Warder black/gold update screen. Real transfers are worker-owned."""
+from .portal_locale import tr as _portal_tr,notice_text
+from pathlib import Path
+from html import escape
+from threading import Event,Thread
+from queue import Queue,Empty
+from Components.Label import Label
+from Components.ActionMap import ActionMap
+from Screens.Screen import Screen
+from enigma import eTimer,getDesktop
+from .keyboard_header import add_header
+from . import portal_update_bootstrap as updater
+from . import package_upgrade
+from .live_bootstrap import adopt_installed
+
+PARTS=(('core','Jadro'),('radio','Radio'),('youtube','YouTube'))
+
+def update_skin(width,height):
+    f=min(width/1920,height/1080,1.0)
+    def n(v):return round(v*f)
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    root=Path(__file__).parent/'ui';suffix='fhd' if width>=1600 else 'hd'
+    out=['<screen name="WarderPortalUpdate" position="center,center" size="%d,%d" title="Aktualizácie" flags="wfNoBorder" backgroundColor="#000000">'%(n(1920),n(1080))]
+    def pix(s,x,y,w,h):
+        out.append('<ePixmap pixmap="%s" %s zPosition="0" alphatest="blend" scale="1"/>'%(escape(str(root/(s+'-'+suffix+'.png')),quote=True),g(x,y,w,h)))
+    def label(name,x,y,w,h,font,colour='#eeeeee',align='left',static=False,wrap=False):
+        out.append('<%s %s="%s" %s font="Regular;%d" halign="%s" valign="center" transparent="1" foregroundColor="%s" zPosition="2"%s />'%('eLabel' if static else 'widget','text' if static else 'name',escape(name,quote=True),g(x,y,w,h),n(font),align,colour,'' if wrap else ' noWrap="1"'))
+    def line(x,y,w,colour='#b89b56'):
+        out.append('<eLabel %s backgroundColor="%s" zPosition="1"/>'%(g(x,y,w,2),colour))
+    pix('warder-portal-header',0,0,1920,152)
+    label('hdr_day',1110,20,270,35,25,'#dedede','right');label('hdr_date',980,55,400,35,24,'#dedede','right')
+    label('hdr_clock',1398,20,190,70,62,'#ffffff','center');label('hdr_seconds',1590,39,66,51,38)
+    label('hdr_version_label',1680,20,210,35,25,'#00ceff','center');label('hdr_version',1680,55,210,35,24,'#00ceff','center')
+    for x,w in ((48,354),(420,1452)):pix('glass-panel-%d'%w,x,162,w,794)
+    label(_portal_tr('Nainštalované'),70,169,308,52,30,static=True)
+    label(_portal_tr('Aktualizácie Media Portal'),446,168,1396,52,31,static=True)
+    for i,(_,name) in enumerate(PARTS):
+        y=235+i*78
+        label(_portal_tr(name),77,y,294,34,27,static=True)
+        label('old%d'%i,77,y+34,294,31,23,'#d8c394')
+        line(77,y+72,294,'#373737')
+    label(_portal_tr('Bezpečný kanál Warder'),77,868,294,64,23,'#d8c394',static=True,wrap=True)
+    label('status',465,238,1360,80,40,'#ffffff',wrap=True)
+    label('description',465,325,1360,95,28,'#d0d0d0',wrap=True)
+    line(465,438,1355)
+    for i,(_,name) in enumerate(PARTS):
+        y=455+i*46
+        label(_portal_tr(name),477,y,390,42,28,static=True)
+        label('next%d'%i,882,y,880,42,27,'#d8c394','right')
+    line(465,829,1355)
+    label('transfer',465,845,1360,72,29,'#d8c394',wrap=True)
+    line(48,979,1824)
+    for i,(k,c) in enumerate((('red','#f1767a'),('green','#72d697'),('yellow','#f4cf67'),('blue','#66bbff'))):
+        x=48+462*i;line(x,1014,427,c);label(k,x,1025,427,42,25,c,'center')
+    return ''.join(out)+'</screen>'
+
+class PortalUpdateScreen(Screen):
+    def __init__(self,session,store=None,feed=None,base=None,background_update=None,loaded_versions=None,apply_blocked=None):
+        d=getDesktop(0).size();self.skin=update_skin(d.width(),d.height())
+        Screen.__init__(self,session)
+        self.background_update=background_update;self.apply_blocked=apply_blocked;self.loaded_versions=dict(loaded_versions or {})
+        self.store=store or updater.RuntimeStore()
+        self.base=Path(base) if base is not None else getattr(updater,"BASE_RUNTIME",Path(updater.__file__).resolve().parent)
+        from .update_feed import make_feed
+        self.feed=feed or make_feed(self.store,self.base)
+        self.stop=Event();self.results=Queue();self.phase='idle';self.plan=None;self.closing=False;self.package=None;self.package_started=Event();self.hot_applied=None
+        for k in ('status','description','transfer','red','green','yellow','blue')+tuple(a+str(i) for i in range(len(PARTS)) for a in ('old','next')):
+            self[k]=Label('')
+        add_header(self,portal_layout=True)
+        current=self.store.current()
+        self.versions=updater.base_versions(self.base)
+        if current:
+            active=current[0].components
+            self.versions={k:max((v,active.get(k,v)),key=updater._version_order) for k,v in self.versions.items()}
+        for i,(part,name) in enumerate(PARTS):
+            v=self.versions.get(part)
+            if not v:
+                try:v=(self.base/'module_versions'/(part+'.txt')).read_text().strip()
+                except OSError:v='—'
+            self.versions.setdefault(part,v)
+            self['old%d'%i].setText(v)
+        self['hdr_version'].setText(self.versions.get('core','—'))
+        self['red'].setText(_portal_tr('Späť'))
+        self['green'].setText(_portal_tr('Skontrolovať'))
+        self['status'].setText(_portal_tr('Podpísané aktualizácie'))
+        self['description'].setText(_portal_tr('Stiahnu sa iba nové alebo zmenené súbory. Nastavenia zostanú zachované.'))
+        self['actions']=ActionMap(['OkCancelActions','ColorActions'],{'ok':self.green,'green':self.green,'red':self.back,'cancel':self.back},-5)
+        self.timer=eTimer();self.timer.callback.append(self.poll);self.timer.start(150,False)
+        self.onLayoutFinish.append(self.check);self.onClose.append(self.teardown)
+    def _job(self,phase,fn):
+        self.phase=phase;self.stop=Event();stop=self.stop
+        def run():
+            try:result=fn(stop);self.results.put((phase,result,None))
+            except Exception as e:self.results.put((phase,None,e))
+        Thread(target=run,daemon=True,name='warder-portal-update').start()
+    def check(self):
+        if self.phase not in ('idle','error','current'):return
+        self.package=None
+        self['status'].setText(_portal_tr('Kontrolujem aktualizácie…'));self['description'].setText(_portal_tr('Overujem podpis vydania Warder.'));self['green'].setText('')
+        def run(stop):
+            # A background update may have begun just before this dialog
+            # opened. Let the existing signed transaction finish, without
+            # blocking the GUI or starting a competing OPKG/stage operation.
+            job=getattr(self.background_update,'thread',None)
+            while job is not None and job.is_alive():
+                if stop.is_set():raise InterruptedError()
+                job.join(.1)
+            if stop.is_set():raise InterruptedError()
+            offer=package_upgrade.available(self.feed)
+            if offer is not None:return offer
+            raw,sig=self.feed.manifest()
+            if stop.is_set():raise InterruptedError()
+            target,files,bytes_count=updater.plan_download(raw,sig,self.base,self.store)
+            return raw,sig,target,files,bytes_count
+        self._job('checking',run)
+    def _refresh_applied(self):
+        try:adopt_installed(updater,self.hot_applied.entry_digests)
+        except Exception:
+            self.phase='package_refresh';self['status'].setText(_portal_tr('Aktualizácia dokončená'));self['description'].setText(_portal_tr('Aktualizáciu sa nepodarilo dokončiť.'));self['green'].setText(_portal_tr('Obnoviť Portal'));self['red'].setText(_portal_tr('Späť'));return
+        self.close('warder-portal-reopen')
+    def green(self):
+        if self.phase=='package_refresh':self._refresh_applied();return
+        if self.phase in ('idle','error','current'):self.check();return
+        if self.phase=='done':
+            self.close('warder-portal-reopen')
+            return
+        if self.phase in ('package_ready','ready') and self.apply_blocked:
+            blocked=self.apply_blocked()
+            if blocked:
+                self['description'].setText(_portal_tr(blocked));return
+        if self.phase=='package_ready' and self.package is not None:
+            self.package_started.clear();self['status'].setText(_portal_tr('Inštalujem aktualizáciu…'));self['description'].setText(package_upgrade.restart_notice());self['green'].setText('');self['red'].setText(_portal_tr('Zrušiť'))
+            self._job('package_applying',lambda stop:package_upgrade.install(self.package,self.store,stop,self.package_started));return
+        if self.phase!='ready' or self.plan is None:return
+        raw,sig,_,_,_=self.plan
+        self['status'].setText(_portal_tr('Inštalujem aktualizáciu…'));self['description'].setText(_portal_tr('Pôvodná verzia zostáva funkčná až do dokončenia.'));self['green'].setText('');self['red'].setText(_portal_tr('Zrušiť'))
+        self._job('applying',lambda stop:self.store.stage(raw,sig,self.feed.blob,self.base,stop))
+    def poll(self):
+        try:phase,result,error=self.results.get_nowait()
+        except Empty:return
+        if self.closing or self.phase!=phase:return
+        if error is not None:
+            self.phase='error'
+            if phase=='package_applying':
+                self['status'].setText(_portal_tr('Aktualizácia nebola vykonaná'))
+                self['description'].setText(notice_text(str(error))[:150] if isinstance(error,updater.UpdateError) else _portal_tr('Aktualizácia nebola vykonaná'))
+                self['red'].setText(_portal_tr('Späť'));self['green'].setText(_portal_tr('Opakovať'));return
+            self['status'].setText(_portal_tr('Aktualizácia nebola vykonaná'))
+            self['description'].setText(notice_text(str(error))[:150] if isinstance(error,updater.UpdateError) else _portal_tr('Aktualizáciu sa nepodarilo dokončiť. Pôvodná verzia zostala zachovaná.'))
+            self['red'].setText(_portal_tr('Späť'));self['green'].setText(_portal_tr('Opakovať'))
+            return
+        if phase=='package_applying':
+            self.hot_applied=result;self._refresh_applied();return
+        if phase=='checking':
+            if isinstance(result,package_upgrade.PackageOffer):
+                self.package=result;self.phase='package_ready';self.plan=None
+                for i in range(len(PARTS)):self['next%d'%i].setText('—')
+                self['status'].setText(_portal_tr('Aktualizácia je pripravená')+' • IPK '+result.version)
+                self['description'].setText(package_upgrade.restart_notice())
+                self['transfer'].setText('IPK • %.1f MB'%(result.size/1000000));self['green'].setText(_portal_tr('Aktualizovať'));return
+            self.plan=result;_,_,target,files,size=result
+            for i,(part,name) in enumerate(PARTS):
+                self['next%d'%i].setText(target.components[part]+('  •  '+_portal_tr('nové' if target.components[part]!=self.versions.get(part) else 'aktuálne')))
+            current=self.store.current()
+            if (current and current[0].name==target.name) or not updater.newer(target,self.base,current):
+                if current and self.loaded_versions and any(updater._version_order(v)>updater._version_order(self.loaded_versions.get(k,v)) for k,v in current[0].components.items()):
+                    self.close('warder-portal-reopen');return
+                self.phase='current';self['status'].setText(_portal_tr('Máte aktuálnu verziu'));self['description'].setText(_portal_tr('Nie je potrebné nič sťahovať.'));self['green'].setText(_portal_tr('Skontrolovať'))
+            else:
+                self.phase='ready';self['status'].setText(_portal_tr('Aktualizácia je pripravená'));self['description'].setText(_portal_tr('Podpis Warder je platný. Aktualizujú sa len potrebné súbory.'));self['green'].setText(_portal_tr('Aktualizovať'))
+            self['transfer'].setText(_portal_tr('%d zmenených dátových blokov  •  %.1f kB')%(files,size/1000))
+        else:
+            self.versions=dict(result.components)
+            for i,(part,name) in enumerate(PARTS):
+                self['old%d'%i].setText(self.versions[part]);self['next%d'%i].setText(self.versions[part]+'  •  '+_portal_tr('aktuálne'))
+            self['hdr_version'].setText(self.versions['core'])
+            self.phase='done';self['status'].setText(_portal_tr('Aktualizácia dokončená'));self['description'].setText(_portal_tr('Nová verzia sa načíta po opätovnom otvorení Portalu. Televízia zostane hrať.'));self['green'].setText(_portal_tr('Obnoviť Portal'));self['red'].setText(_portal_tr('Späť'))
+            self['transfer'].setText(_portal_tr('Stiahnuté: %d blokov  •  %.1f kB')%(result.downloaded_files,result.downloaded_bytes/1000))
+            self.close('warder-portal-reopen')
+    def back(self):
+        if self.phase=='package_applying':
+            if not self.package_started.is_set():self.stop.set();self['description'].setText(_portal_tr('Ukončujem aktualizáciu bezpečne…'))
+            return
+        if self.phase=='applying':
+            self.stop.set();self['description'].setText(_portal_tr('Ukončujem aktualizáciu bezpečne…'));return
+        self.close()
+    def teardown(self):
+        self.closing=True;self.stop.set();self.timer.stop()
