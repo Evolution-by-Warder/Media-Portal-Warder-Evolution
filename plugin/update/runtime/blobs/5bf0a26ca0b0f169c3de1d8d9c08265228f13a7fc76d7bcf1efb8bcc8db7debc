@@ -1,0 +1,11 @@
+"""Independent Webkamery module entrypoint and private data/cache root.
+Shared catalogue rendering and typed playback helpers are reused unchanged.
+"""
+from .portal_paths import ROOT
+from .worldtv import WorldTVController, public_data, resolve
+
+class WebcamController(WorldTVController):
+    def __init__(self,source,cache=ROOT/'webcam',fetch=public_data,resolver=resolve,legacy_state=ROOT/'worldtv'):
+        if source.module!='webcam':raise ValueError('Not a Webkamery source')
+        super().__init__(source,cache=cache,fetch=fetch,resolver=resolver,
+                         baseline=legacy_state,legacy_state=legacy_state,section='camera')

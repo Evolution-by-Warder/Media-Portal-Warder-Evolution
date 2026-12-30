@@ -1,0 +1,54 @@
+"""Preserve published non-default-port camera HLS through existing typed public route.
+No rewrite of station identity, address, or remote file. Selection still resolves
+public DNS; non-default TLS port accepted via existing typed media validator.
+"""
+import json
+from urllib.parse import urlsplit
+from .worldtv_vendor import camera_catalogue,media_sources
+
+def decode(raw):
+    if not isinstance(raw,bytes) or not 0<len(raw)<=camera_catalogue.MAX_BYTES:
+        raise ValueError('Invalid camera catalogue size')
+    parsed=json.loads(raw)
+    if not isinstance(parsed,dict) or not isinstance(parsed.get('rows'),list):
+        raise ValueError('Invalid camera catalogue')
+    for row in parsed['rows']:
+        if not isinstance(row,list) or len(row)!=4 or not isinstance(row[3],dict):raise ValueError('Invalid camera row')
+        url=row[2]; meta=row[3]
+        if isinstance(url,str) and url.startswith('https://') and urlsplit(url).port not in (443,None):
+            if meta.get('camera') is not True or any(x in meta for x in ('media_sources','camera_page','youtube_page')):
+                raise ValueError('Invalid camera route')
+            address=media_sources.media_url(url)
+            if not address.path.lower().endswith('.m3u8'):raise ValueError('Expected camera manifest')
+            meta['media_sources']=[['hls',url]];row[2]=None
+    return camera_catalogue.decode(json.dumps(parsed,separators=(',',':'),ensure_ascii=False).encode())
+
+def combined_rows(published,base_ids=(),*,legacy_home=None,portal_home=None,portal_legacy_home=None):
+    """Same camera inputs as the standalone Live TV, read-only on legacy disk.
+
+    Keep current official base identities and the published camera sidecar.
+    Restore all original optional-player rows, user-supplied local webcam rows
+    and the native trial camera exactly, without changing TV's catalogue.
+    """
+    from pathlib import Path
+    from .worldtv_vendor import catalogue,player_cameras,mjpeg
+    legacy_home=Path(legacy_home) if legacy_home is not None else catalogue.HOME
+    homes=tuple(dict.fromkeys(([Path(portal_home)] if portal_home is not None else [])+([Path(portal_legacy_home)] if portal_legacy_home is not None else [])+[legacy_home]))
+    rows=[]
+    for home in homes:
+        # Original standalone local-sources format, bounded and existing
+        # validation; only camera rows enter this separate module.
+        try:
+            path=home/'local-sources.json'
+            with path.open('rb') as f:raw=f.read(128*1024+1)
+            if len(raw)<=128*1024:rows.extend(r for r in catalogue.parse(raw,defaults=False) if r[3].get('camera'))
+        except (OSError,ValueError,TypeError):pass
+        rows.extend(player_cameras.local_player_rows(home,include_demo=False))
+    rows.extend(published)
+    rows.extend(player_cameras.local_player_rows(legacy_home,include_demo=True))
+    rows.extend(mjpeg.trial_rows())
+    seen=set(base_ids);result=[]
+    for row in rows:
+        if row[3].get('camera') and row[0] not in seen:
+            seen.add(row[0]);result.append(row)
+    return tuple(result)

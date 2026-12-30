@@ -1,0 +1,199 @@
+"""Small, locale-aware search corpus. Entries retain their original order."""
+from .i18n import pack, term_for
+from .model import FIELDS, details, fold
+
+
+class SearchIndex:
+    def __init__(self, rows, language):
+        locale = pack(language)
+        self.rows = tuple(rows)
+        self.text = []
+        translations = {}
+        for row in self.rows:
+            fields = details(row)
+            localized = translations.get(fields)
+            if localized is None:
+                localized = tuple(term_for(locale, k, v) for k, v in zip(FIELDS, fields))
+                translations[fields] = localized
+            self.text.append(fold(" ".join((row[1], *fields, *localized))))
+
+    def match(self, query):
+        folded = fold(query.strip())
+        if not folded:
+            return list(self.rows)
+        return [row for row, text in zip(self.rows, self.text) if folded in text]
+
+
+def _index_reference(raw, section):
+    from re import fullmatch
+    if not isinstance(raw, list) or len(raw) != 3:
+        return None
+    path, digest, size = raw
+    if (not isinstance(path, str) or not isinstance(digest, str)
+            or not fullmatch(r"[a-f0-9]{64}", digest)
+            or path != "search/" + section + "-" + digest[:12] + ".json.gz"
+            or type(size) is not int or not 1 <= size <= 1024 * 1024):
+        return None
+    return path, digest, size
+
+
+def _signed_snapshot(doc,section,descriptor):
+    """Exact publisher metadata fallback bundled in the signed private runtime.
+
+    Use only the same official catalogue generation and exact descriptor.
+    The original parser below still validates every identity and all totals.
+    """
+    from pathlib import Path
+    from .countries import bounded
+    from .source_preferences import OFFICIAL
+    from hashlib import sha256
+    from base64 import b64decode
+    import json
+    if doc.source != OFFICIAL:return None
+    try:
+        index=json.loads(bounded(Path(__file__).with_name("search_snapshot_v1.json"),2*1024*1024) or b"{}")
+        if index.get("format")!="warder-search-snapshot-v1" or index.get("generation")!=doc.search_generation:return None
+        entry=index["indices"][section]
+        match=_index_reference(entry["descriptor"],section)
+        if match is None or descriptor is not None and match!=descriptor:return None
+        raw=b64decode(entry["gzip_base64"],validate=True)
+        if len(raw)!=match[2] or sha256(raw).hexdigest()!=match[1]:return None
+        return match,raw
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):return None
+
+
+def read_catalogue_hints(doc, section):
+    """Optional metadata-only index committed with the same catalogue generation."""
+    from pathlib import Path
+    from gzip import GzipFile
+    from hashlib import sha256
+    from io import BytesIO
+    import json
+    from re import fullmatch
+    from urllib.parse import urljoin
+    from .countries import bounded, CONTROL_NAME, MAX_ROWS
+    descriptor = _index_reference(doc.search_indices.get(section), section)
+    snapshot=_signed_snapshot(doc,section,descriptor)
+    if descriptor is None and snapshot is not None:descriptor=snapshot[0]
+    bundled = None
+    if descriptor is None:
+        # Private test snapshot, usable only for this exact catalogue generation.
+        directory = Path(__file__).with_name("test-search")
+        try:
+            index = json.loads(bounded(directory / "index.json",4096) or b"{}")
+            if index.get("generation") == doc.search_generation:
+                descriptor = _index_reference(index["indices"].get(section), section)
+                if descriptor is not None:
+                    bundled = directory / descriptor[0].rsplit("/", 1)[-1]
+        except (ValueError,TypeError,AttributeError,KeyError):
+            return None
+    if descriptor is None:
+        return None
+    path, digest, size = descriptor
+    target = doc.cache / path.rsplit("/", 1)[-1]
+    raw = bounded(bundled or target, size)
+    valid = lambda b: isinstance(b, bytes) and len(b) == size and sha256(b).hexdigest() == digest
+    if not valid(raw) and getattr(doc,"legacy_cache",None) is not None:
+        raw=bounded(doc.legacy_cache / path.rsplit("/",1)[-1],size)
+    if not valid(raw):
+        if snapshot is not None:raw=snapshot[1]
+        elif bundled is not None or doc.fetch is None:return None
+        else:raw=doc.fetch(urljoin(doc.source,path)+"?v="+digest,size)
+        if not valid(raw):raise ValueError("Invalid search index digest")
+        if doc.write is not None:
+            try:doc.write(target,raw)
+            except OSError:pass
+    with GzipFile(fileobj=BytesIO(raw)) as z:
+        payload = z.read(4 * 1024 * 1024 + 1)
+    if len(payload) > 4 * 1024 * 1024:
+        raise ValueError("Oversize search index")
+    parsed = json.loads(payload)
+    if (not isinstance(parsed, dict) or parsed.get("section") != section
+            or parsed.get("format") != "warder-search-metadata-v1"
+            or parsed.get("generation") != doc.search_generation):
+        raise ValueError("Invalid search index format")
+    bounds = parsed.get("countries")
+    expected = doc.counts(section)
+    for row in doc.local:
+        if bool(row[3].get("camera")) == (section == "camera"):
+            country = row[3].get("country", "")
+            expected[country] = expected.get(country, 0) - 1
+    expected = {k:v for k,v in expected.items() if v}
+    if not isinstance(bounds, dict) or set(bounds) != set(expected):
+        raise ValueError("Incomplete search country coverage")
+    result, known = [], set()
+    for country, rows in bounds.items():
+        if not isinstance(rows, list) or len(rows) != expected[country]:
+            raise ValueError("Invalid search station totals")
+        for row in rows:
+            if not isinstance(row,list) or len(row)!=3:
+                raise ValueError("Invalid search station")
+            key, name, values = row
+            if (not isinstance(key,str) or not fullmatch(r"[a-z0-9][a-z0-9_.:-]{0,119}",key)
+                    or key in known or not isinstance(name,str) or not 1<=len(name)<=120 or not name.strip() or CONTROL_NAME.search(name)
+                    or not isinstance(values,list) or len(values)!=len(FIELDS)
+                    or any(not isinstance(v,str) or len(v)>60 or (v and not v.isprintable()) for v in values)):
+                raise ValueError("Invalid search station metadata")
+            known.add(key)
+            meta=dict(zip(FIELDS,values))
+            meta["search_shard"]=country
+            if section=="camera":meta["camera"]=True
+            result.append((key,name,None,meta))
+    if len(result)>MAX_ROWS:
+        raise ValueError("Too many search stations")
+    result.extend(r for r in doc.local if r[0] not in known and bool(r[3].get("camera")) == (section=="camera"))
+    return result
+
+
+class CatalogueHints(SearchIndex):
+    """Find likely matches locally; resolve only the relevant real country shards."""
+    def __init__(self, doc, section, rows, language, is_visible):
+        super().__init__(rows, language)
+        self.doc, self.section, self.language, self.is_visible = doc, section, language, is_visible
+
+    def resolve(self, query):
+        from concurrent.futures import ThreadPoolExecutor
+        from .countries import sort_rows
+        hits = self.match(query)
+        countries = sorted({r[3]["search_shard"] for r in hits if "search_shard" in r[3]})
+        selected = {r[0] for r in hits}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            rows = {r[0]:r for group in pool.map(lambda country:self.doc.scope(country,self.section),countries)
+                    for r in group if r[0] in selected and self.is_visible(r)}
+        for r in hits:
+            if "search_shard" not in r[3] and self.is_visible(r):
+                rows.setdefault(r[0],r)
+        return SearchIndex(sort_rows(rows.values()),self.language).match(query)
+
+
+def favourites_scope(doc, section, keys, cached=()):
+    """Resolve saved IDs from their countries, without a section-wide download."""
+    from concurrent.futures import ThreadPoolExecutor
+    from .countries import sort_rows
+    if not keys:
+        return []
+    by_id={r[0]:r for r in cached if r[0] in keys and bool(r[3].get("camera"))==(section=="camera")}
+    if keys <= by_id.keys():
+        return sort_rows(by_id.values())
+    try:
+        # Metadata only; a matching ID becomes playable only from its full row.
+        hints=read_catalogue_hints(doc,section)
+    except (OSError,ValueError,TypeError):
+        hints=None
+    if hints is None:
+        # Compatibility for older/custom catalogues without a usable index.
+        return [r for r in doc.scope(None,section) if r[0] in keys]
+    countries=set()
+    for item in hints:
+        if item[0] not in keys or item[0] in by_id:
+            continue
+        country=item[3].get("search_shard")
+        if country is None:
+            by_id[item[0]]=item
+        else:
+            countries.add(country)
+    if countries:
+        with ThreadPoolExecutor(max_workers=min(6,len(countries))) as pool:
+            for rows in pool.map(lambda country:doc.scope(country,section),sorted(countries)):
+                by_id.update((r[0],r) for r in rows if r[0] in keys)
+    return sort_rows(by_id.values())
