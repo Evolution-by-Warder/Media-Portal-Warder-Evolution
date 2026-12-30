@@ -1,0 +1,12 @@
+Warder Media Portal Warder Evolution 1.0.0 production source candidate.
+Exact private T218 source manifest SHA-256: 8e5f53f6ac2ae4a48f4d36a086b1c53a2cd1e0317618e85a0df8ca36ad7fcc28.
+Standalone transition source manifest SHA-256: 3347928b9a9f95ba4e542f1a948d813b9ee3dab71b231c1b323b1c2468a01aa3.
+Warder Trezor source baseline cada9da634300966f1443e42f2eebc865bf87371 (World TV and YouTube).
+Radio 0.2.27 release source, SHA-256 4ef76c02e541dd151a9d2e9b50e425e91d5c49d9ec727a32153474bdf870cdaa; COPYING retained in radio_adapter and radio_parity. Original credits and resolver notices retained.
+Includes IPTV, Radio, YouTube, World TV, Webkamery and Media Player. No user account data or provider credentials included in the release inputs.
+Production candidate; signature, physical receiver acceptance and publication are separate steps.
+
+Core 1.0.18 installer/runtime storage policy:
+The unchanged package-owned base remains the fallback after a signed incremental update. Verified immutable overlay files are reused by hard link when supported; the OPKG-owned base is never hard-linked. Staged data are fully verified before atomic activation. Only after the new runtime imports successfully and retiring workers have stopped, obsolete signed overlays and the previous pointer are removed; the replay floor is retained. Interrupted staging objects are reclaimed under the update lock.
+Explicit remove/purge is guarded against concurrent updating. Cleanup is limited to verified product-owned runtime, cache, descriptor and bytecode paths; user settings, favourites, history, picons, external media, unknown files and mounted data are preserved. Reinstall clears the exact removal marker; upgrade is not treated as removal.
+Radio Light and the complete Portal are mutually exclusive package variants; neither automatically replaces the other. The seven independent module versions and runtime functionality remain unchanged. The no-GUI-restart package handoff is unchanged.
