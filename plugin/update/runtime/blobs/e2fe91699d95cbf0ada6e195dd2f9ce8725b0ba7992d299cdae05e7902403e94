@@ -1,0 +1,231 @@
+"""Portal-only presentation language. Never changes Enigma2 language or media IDs.
+Catalogues use Warder's 20 labels, with genuine receiver locale aliases.
+"""
+from pathlib import Path
+from functools import lru_cache
+import json
+from unicodedata import normalize as unicode_normalize
+LANGUAGES=(('sk','Slovenčina'),('cs','Čeština'),('al','Shqip'),('de','Deutsch'),('el','Ελληνικά'),('en','English'),('es','Español'),('et','Eesti'),('fa','فارسی'),('fr','Français'),('hu','Magyar'),('it','Italiano'),('lt','Lietuvių'),('nl','Nederlands'),('pl','Polski'),('pt','Português'),('ro','Română'),('ru','Русский'),('tr','Türkçe'),('zh','中文'))
+LANGUAGE_NAMES=dict(LANGUAGES)
+ALIASES={'sq':'al','sqi':'al','alb':'al','cz':'cs','gr':'el','cn':'zh'}
+_active='sk'  # before Portal mounts; native system locale is resolved at open
+
+def normalize(value):
+    code=str(value or '').replace('-','_').split('_')[0].lower()
+    code=ALIASES.get(code,code)
+    return code if code in LANGUAGE_NAMES else 'en'
+def system_language():
+    try:
+        from Components.config import config
+        value=config.osd.language.value
+        if isinstance(value,str) and value:return normalize(value)
+    except (ImportError,AttributeError,TypeError):pass
+    try:
+        from Components.Language import language
+        value=language.getLanguage()
+        if isinstance(value,str) and value:return normalize(value)
+    except (ImportError,AttributeError,TypeError):pass
+    return 'en'
+@lru_cache(maxsize=1)
+def catalogs():
+    root=Path(__file__).parent
+    with (root/'portal_translations.json').open(encoding='utf-8') as f:result=json.load(f)
+    # A compact optional UI catalogue keeps runtime transfer incremental.
+    extra=root/'portal_stalker_translations.json'
+    if extra.is_file():
+        with extra.open(encoding='utf-8') as f:extension=json.load(f)
+        for language,labels in extension.items():
+            if language in result and isinstance(labels,dict):result[language].update(labels)
+    return result
+def reload_locale(settings=None):
+    global _active
+    code=system_language()
+    try:
+        if settings is None:
+            from .common_settings import Settings
+            settings=Settings()
+        data=settings.read()
+        if data.get('language_override') is True and isinstance(data.get('language_code'),str) and data['language_code'] in LANGUAGE_NAMES:
+            code=data['language_code']
+    except (OSError,ValueError,TypeError,AttributeError):pass
+    _active=code;return _active
+def lang():return _active
+def tr(text):
+    # Only use on explicit presentation labels, not provider titles, song
+    # lyrics, credentials, IDs, stream URLs, or navigation comparisons.
+    if not isinstance(text,str) or not text or _active=='sk':return text
+    try:return catalogs()[_active].get(text,text)
+    except (OSError,KeyError,ValueError,TypeError):return text
+# Local UI labels are translated at presentation, never at the model boundary.
+# Exact role pairs avoid changing titles of provider content or user files.
+@lru_cache(maxsize=1)
+def roles():
+    with Path(__file__).with_name('portal_locale_roles.json').open(encoding='utf-8') as f:return json.load(f)
+@lru_cache(maxsize=1)
+def geo_catalogs():
+    with Path(__file__).with_name('portal_geo_translations.json').open(encoding='utf-8') as f:return json.load(f)
+@lru_cache(maxsize=1)
+def country_catalogue():
+    root=Path(__file__).parent
+    with (root/'portal_country_names.json').open(encoding='utf-8') as f:names=json.load(f)
+    with (root/'portal_country_aliases.json').open(encoding='utf-8') as f:aliases=json.load(f)
+    return names,aliases
+
+def country_text(value, explicit=''):
+    """Display-only exact country identity; never a catalogue/search key."""
+    if not isinstance(value,str):return value
+    key=unicode_normalize('NFC',value).casefold().strip()
+    try:
+        names,aliases=country_catalogue()
+        region=aliases['regions'].get(key)
+        if region:return aliases['region_labels'][region][_active]
+        code=explicit.upper() if isinstance(explicit,str) else ''
+        if code=='UK':code='GB'  # country code only, never a UI language
+        if code not in names[_active]:code=aliases['aliases'].get(key,'')
+        return names[_active].get(code,value)
+    except (OSError,ValueError,TypeError,KeyError):return value
+
+def geo_term(kind,value,explicit=''):
+    if kind=='countries':return country_text(value,explicit)
+    if _active=='sk' or not isinstance(value,str):return value
+    try:return geo_catalogs()[_active][kind].get(value,value)
+    except (OSError,ValueError,TypeError,KeyError):return value
+
+def _geo_row(row):
+    return (row.id.startswith(('world:row:','saved:')) and row.badge in ('TV','CAM') or
+            row.id.startswith('station:') and row.badge=='RAD' or row.id=='radio:detail-play')
+
+def detail_value(row,key,value):
+    # Only explicit geographical detail fields owned by World TV/Webcams/Radio.
+    if row is not None and key=='Krajina' and _geo_row(row):
+        return country_text(value,getattr(row,'country_code',''))
+    return value
+
+def _role(kind,id,value):
+    if _active=='sk':return value
+    try:
+        if value in roles()[kind].get(id,()):return tr(value)
+    except (OSError,ValueError,TypeError,KeyError):pass
+    return value
+def row_title(row):
+    if row.id.startswith('country:'):return country_text(row.title,getattr(row,'country_code',''))
+    if row.id.startswith('local-player:') and row.title=='4097 – Automaticky (natívny podľa súboru)':return tr(row.title)
+    if row.id=='radio-saver' and _active!='sk' and row.title.startswith('Šetrič obrazovky po: '):
+        suffix=row.title[len('Šetrič obrazovky po: '):]
+        return tr('Šetrič obrazovky')+': '+tr(suffix)
+    return _role('titles',row.id,row.title)
+def row_subtitle(row,value=None):
+    value=row.subtitle if value is None else value
+    if row.id.startswith(('country:','category:')):return count_text(value)
+    if _geo_row(row) and not row.id.startswith('saved:'):
+        fields=dict(row.details);country=fields.get('Krajina','')
+        if country and value==country and fields.get('Kategória')!=value:
+            return country_text(country,getattr(row,'country_code',''))
+        if row.id.startswith('world:row:') and country and value.startswith(country+' · '):
+            return country_text(country,getattr(row,'country_code',''))+value[len(country):]
+    if row.id.startswith('local-player:') and row.title.startswith('4097'):return tr(value) if value=='Aktívny' else value
+    if row.id.startswith('portal-file:file:') and value=='Súbor':return tr(value)
+    if row.id.startswith('portal-file:dir:') and value=='Priečinok':return tr(value)
+    return _role('subtitles',row.id,value)
+def heading_text(page):
+    # Provider titles and account/playlist names stay unchanged. Known local
+    # page captions and the country filter can be translated at display only.
+    if page.id=='home' or any(page.heading==item.title for item in page.menu) or page.id.startswith(('local:settings','local:players','world:settings','iptv:setup','yt:settings')):
+        return tr(page.heading)
+    if page.id.startswith('world:items:') and page.active_menu in ('tv','cameras'):
+        return country_text(page.heading)
+    if page.id.startswith('radio:catalog:') and page.active_menu=='countries':
+        code=page.heading if len(page.heading)==2 and page.heading.isupper() else ''
+        return country_text(page.heading,code)
+    return _role('headings',page.id,page.heading)
+def count_text(text):
+    # Use a localized plural heading + value rather than Slovak inflection
+    # rules for a foreign locale. Exact numeric labels only.
+    if _active=='sk' or not isinstance(text,str):return text
+    import re
+    pairs={'kamera':'Webkamery','kamery':'Webkamery','kamier':'Webkamery','stanica':'Stanice','stanice':'Stanice','staníc':'Stanice','film':'Filmy','filmy':'Filmy','filmov':'Filmy','seriál':'Seriály','seriály':'Seriály','seriálov':'Seriály','položka':'Položky','položky':'Položky','položiek':'Položky','krajina':'Krajiny','krajiny':'Krajiny','krajín':'Krajiny','videí':'Videá','nahrávok':'Nahrávky','skladieb':'Skladby','kanálov':'Kanály','záznamov':'Záznamy','žánre':'Žánre','žánrov':'Žánre','žáner':'Žánre','portálov':'Portál'}
+    match=re.fullmatch(r'([0-9][0-9 ]*) ([^ ]+)',text)
+    if match and match[2] in pairs and pairs[match[2]] in catalogs().get(_active,{}):
+        return tr(pairs[match[2]])+': '+match[1]
+    return text
+_UPDATE_RUNNING = {
+    'sk':'Aktualizácia už prebieha',
+    'cs':'Aktualizace již probíhá',
+    'al':'Përditësimi është në proces',
+    'de':'Aktualisierung läuft bereits',
+    'el':'Η ενημέρωση βρίσκεται ήδη σε εξέλιξη',
+    'en':'Update already running',
+    'es':'Ya hay una actualización en curso',
+    'et':'Uuendamine juba käib',
+    'fa':'به‌روزرسانی در حال انجام است',
+    'fr':'Une mise à jour est déjà en cours',
+    'hu':'A frissítés már folyamatban van',
+    'it':'Aggiornamento già in corso',
+    'lt':'Atnaujinimas jau vykdomas',
+    'nl':'Er wordt al bijgewerkt',
+    'pl':'Aktualizacja już trwa',
+    'pt':'Já existe uma atualização em curso',
+    'ro':'Actualizarea este deja în curs',
+    'ru':'Обновление уже выполняется',
+    'tr':'Güncelleme zaten devam ediyor',
+    'zh':'更新正在进行中',
+}
+def notice_text(value):
+    """Translate only known status templates, never arbitrary provider data."""
+    if value in ('Update already running','Update running'):
+        return _UPDATE_RUNNING.get(_active,_UPDATE_RUNNING['en'])
+    if _active=='sk' or not isinstance(value,str):return value
+    import re
+    exact=tr(value)
+    if exact!=value:return exact
+    m=re.fullmatch(r'Importované účty: (\d+)(?: · nepodporované odkazy: (\d+))?',value)
+    if m:
+        return tr('Importované účty: ')+m[1]+(tr(' · nepodporované odkazy: ')+m[2] if m[2] else '')
+    m=re.fullmatch(r'Odstránené súbory: (\d+) / (\d+)',value)
+    if m:return tr('Odstránené súbory: %d / %d')%(int(m[1]),int(m[2]))
+    if value.endswith(' • EXIT'):
+        return notice_text(value[:-7])+' • EXIT'
+    m=re.fullmatch(r'bez potvrdeného prehrávania po (\d+) s',value)
+    if m:return tr('bez potvrdeného prehrávania po %d s')%int(m[1])
+    return count_text(value)
+def key_hint(text):
+    if _active=='sk':return text
+    # Substitute standalone fixed key captions, not arbitrary programme titles.
+    for source in ('Zoznam','Strana','Prehrať','Späť','Posúvanie'):
+        key={'Strana':'Strana','Posúvanie':'Posun'}.get(source,source)
+        text=text.replace(source,tr(key))
+    return text
+def button(value):
+    prefix,sep,suffix=value.partition('  ')
+    return prefix+sep+tr(suffix) if sep else tr(value)
+
+_MONTHS={
+ 'sk':'január február marec apríl máj jún júl august september október november december',
+ 'en':'January February March April May June July August September October November December',
+ 'cs':'leden únor březen duben květen červen červenec srpen září říjen listopad prosinec',
+ 'de':'Januar Februar März April Mai Juni Juli August September Oktober November Dezember',
+ 'al':'janar shkurt mars prill maj qershor korrik gusht shtator tetor nëntor dhjetor',
+ 'el':'Ιανουαρίου Φεβρουαρίου Μαρτίου Απριλίου Μαΐου Ιουνίου Ιουλίου Αυγούστου Σεπτεμβρίου Οκτωβρίου Νοεμβρίου Δεκεμβρίου',
+ 'es':'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre',
+ 'et':'jaanuar veebruar märts aprill mai juuni juuli august september oktoober november detsember',
+ 'fa':'ژانویه فوریه مارس آوریل مه ژوئن ژوئیه اوت سپتامبر اکتبر نوامبر دسامبر',
+ 'fr':'janvier février mars avril mai juin juillet août septembre octobre novembre décembre',
+ 'hu':'január február március április május június július augusztus szeptember október november december',
+ 'it':'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre',
+ 'lt':'sausio vasario kovo balandžio gegužės birželio liepos rugpjūčio rugsėjo spalio lapkričio gruodžio',
+ 'nl':'januari februari maart april mei juni juli augustus september oktober november december',
+ 'pl':'stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia',
+ 'pt':'janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro',
+ 'ro':'ianuarie februarie martie aprilie mai iunie iulie august septembrie octombrie noiembrie decembrie',
+ 'ru':'января февраля марта апреля мая июня июля августа сентября октября ноября декабря',
+ 'tr':'Ocak Şubat Mart Nisan Mayıs Haziran Temmuz Ağustos Eylül Ekim Kasım Aralık',
+ 'zh':'一月 二月 三月 四月 五月 六月 七月 八月 九月 十月 十一月 十二月',
+}
+_DAYS=('Pondelok','Utorok','Streda','Štvrtok','Piatok','Sobota','Nedeľa')
+def date_fields(now):
+    month=_MONTHS.get(_active,_MONTHS['en']).split()[now.month-1]
+    if _active=='zh':date=f'{now.year}年{now.month}月{now.day}日'
+    elif _active=='hu':date=f'{now.year}. {month} {now.day}.'
+    elif _active in ('es','pt'):date=f'{now.day} de {month} de {now.year}'
+    else:date=f'{now.day}. {month} {now.year}' if _active in ('sk','cs','de','et') else f'{now.day} {month} {now.year}'
+    return tr(_DAYS[now.weekday()]),date
