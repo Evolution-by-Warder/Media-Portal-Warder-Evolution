@@ -1,0 +1,313 @@
+"""Radio centre browse and the previously approved full Now Playing card."""
+from .portal_locale import tr as _portal_tr,heading_text,row_title,row_subtitle,geo_term,count_text,notice_text,detail_value
+from datetime import datetime
+from time import monotonic,time
+from threading import Event
+from .home_live import LiveInfo
+
+def _radio_group_page(self):
+        return bool(self.radio_module() and self.portal.page.id in ('radio:countries','radio:genres'))
+
+def _radio_now_visible(self):
+        return bool(self.radio_module() and (self.live_display or self._radio_group_page() or self._radio_station_list() and self.focus=="rows") and self.radio_background and self.radio_background.action)
+
+def _radio_group_artwork(self,item):
+        self._hide_radio_detail();self.art_slot.clear();self.poster_slot.clear()
+        self.preview_stop.set();self.preview_target=None;self.preview_item=None;self.preview_key=None
+        for k in self.generic_fields+self.iptv_detail_fields+self.poster_fields+self.category_fields+self.saved_fields+self.saved_art_fields+("category_live","category_films","category_series","detail_picon_bg","detail_picon_border"):self[k].hide()
+        self['detail_heading'].setText(_portal_tr(_portal_tr('Podrobnosti')))
+        if item:
+            self._remember_center(item)
+            self['radio_radio_art'].show();self['radio_name'].setText(row_title(item));self['radio_name'].show()
+            self['radio_description'].setText(row_subtitle(item));self['radio_description'].show()
+            self['radio_divider'].show();self['radio_country_key'].setText(_portal_tr('Zdroj'));self['radio_country_value'].setText('Radio Browser')
+            self['radio_country_key'].show();self['radio_country_value'].show()
+        else:
+            self['radio_radio_art'].show();self['radio_name'].setText(heading_text(self.portal.page));self['radio_name'].show()
+            self['radio_description'].setText(self.portal.page.status or 'Katalóg nie je dostupný');self['radio_description'].show()
+        self['key_green'].setText(_portal_tr(_portal_tr('Otvoriť')));self['key_blue'].setText(_portal_tr(_portal_tr('YouTube skladba') if self.radio_background and self.radio_background.action else ''))
+
+def render(self):
+        p=self.portal.page
+        if self.versions:
+            module=self.portal.source.module if self.portal.source else "core"
+            self["version"].setText(self.versions.get("worldtv" if module in ("livetv","webcam") else module,"—"))
+        # The provider already supplied a bounded list. Native multicontent
+        # is lazy; do not make a second artificial 60-row navigation page.
+        if self.continuous_module() or p.id=="home" and self.portal.home_filter=="iptv":self.offset=0;self.visible=p.rows
+        else:self.visible=p.rows[self.offset:self.offset+60]
+        self["section"].setText(_portal_tr(_portal_tr(({"iptv":"IPTV","youtube":"YouTube","livetv":"World TV","webcam":"Webkamery","radio":"Radio"}.get(self.portal.home_filter,"Portal")) if self.portal.source is None else {"iptv":"IPTV","youtube":"YouTube","livetv":"World TV","webcam":"Webkamery","radio":"Radio"}.get(self.portal.source.module,"Media"))))
+        self["heading"].setText(heading_text(p))
+        if self._radio_group_page():
+            count=len(p.rows)
+            units=("žáner","žánre","žánrov") if p.id=="radio:genres" else ("krajina","krajiny","krajín")
+            self["count"].setText(count_text("%s %s"%(format(count,",d").replace(","," "),units[0 if count==1 else 1 if 2<=count<=4 else 2])))
+        elif self.radio_module() and p.id.startswith('radio:catalog:'):
+            self["count"].setText(count_text(self._radio_count_label(p)))
+        elif self.radio_module() and p.id in ('radio:favourites','radio:history','radio:recordings'):
+            self["count"].setText(count_text(self._world_count_label(len(p.rows)) if p.id!='radio:recordings' else str(len(p.rows))+" nahrávok"))
+        elif self.youtube_module():
+            self["count"].setText(count_text(str(sum(x.id.startswith('video:') for x in p.rows))+' videí' if p.id=='yt:list' else str(len(p.rows)) if p.rows else ''))
+        elif self.continuous_iptv() and p.id=="iptv:cat:live":
+            self["count"].setText(count_text(self._iptv_count_label(sum(int(r.subtitle) for r in p.rows if r.subtitle.isdigit()))))
+        elif self.continuous_iptv() and p.id.startswith('iptv:items:'):
+            self["count"].setText(count_text(self._iptv_count_label(sum(not r.id.startswith('page:') for r in p.rows))))
+        elif False:
+            # The centre header describes the entire current catalogue, not
+            # the number of countries or the highlighted country's list.
+            counts=[row.subtitle.partition(" ")[0] for row in p.rows]
+            total=sum(int(n) for n in counts) if all(n.isascii() and n.isdigit() for n in counts) else None
+            self["count"].setText(count_text(self._world_count_label(total) if total is not None else ""))
+        elif self.portal.source and self.portal.source.module in ('livetv','webcam') and (p.id.startswith(('world:items:','world:all:','world:library:'))):
+            self["count"].setText(count_text(self._world_count_label(len(p.rows))))
+        elif p.id=="iptv:setup" and any(x.id=="portal-file:back" for x in p.rows):
+            count=sum(x.id not in ("portal-file:back","portal-file:cancel") for x in p.rows)
+            self["count"].setText(count_text(str(count)+" záznamov"))
+        else:self["count"].setText(count_text("%d / %d"%(len(self.visible),len(p.rows)) if p.rows else ""))
+        self["notice"].setText(notice_text(self.portal.error or ("Načítavam…" if self.portal.pending else p.status)))
+        self["key_red"].setText(_portal_tr(_portal_tr("Ukončiť") if p.id=="home" and not self.portal.home_filter else "Portál"))
+        if p.id=="iptv:setup":
+            is_form=any(x.id=="save" for x in p.rows)
+            self["key_green"].setText(_portal_tr(_portal_tr("Uložiť") if is_form else "Zmeniť" if p.active_menu=='config' else _portal_tr("Otvoriť")));self["key_yellow"].setText(_portal_tr("Klávesnica" if is_form else ""));self["key_blue"].setText(_portal_tr(""))
+        else:
+            self["key_green"].setText(_portal_tr(_portal_tr("Otvoriť")));self["key_yellow"].setText(_portal_tr("Predchádzajúca" if self.offset else ""));self["key_blue"].setText(_portal_tr("Ďalšia strana" if not self.continuous_module() and self.offset+60<len(p.rows) else ""))
+        if self.is_home():self["key_blue"].setText(_portal_tr(_portal_tr("Aktualizácie")))
+        fresh_center=getattr(self,"_center_rendered_page",None) is not p
+        self._center_rendered_page=p
+        selected_id=self.world_remembered.get(id(p)) if self.world_browse() or self._iptv_detail_page() or False or self._radio_group_page() or self._radio_station_list() else None
+        self._rendering=True
+        try:
+            if not self._import_panel() and (not self.world_browse() or self.world_country and self.world_country[0]!=id(p)):self._clear_world()
+            self.set_home_display()
+        finally:self._rendering=False
+        self._rendering=True
+        try:
+            self["menu"].set_rows(self.visible)
+            if fresh_center and not selected_id and (False or self._radio_group_page() or self._radio_station_list()):
+                move=getattr(self["menu"],"moveToIndex",None) or getattr(self["menu"],"move",None)
+                if self.visible and callable(move):move(0)
+            if self.radio_append_index is not None:
+                saved_active,index=self.radio_append_index;self.radio_append_index=None
+                if self.radio_module() and p.id.startswith('radio:catalog:') and saved_active==p.active_menu:
+                    move=getattr(self["menu"],"moveToIndex",None) or getattr(self["menu"],"move",None)
+                    if callable(move):move(min(index,max(0,len(self.visible)-1)))
+            if selected_id:
+                index=next((i for i,x in enumerate(self.visible) if x.id==selected_id),None)
+                move=getattr(self["menu"],"moveToIndex",None) or getattr(self["menu"],"move",None)
+                if index is not None and callable(move):move(index)
+        finally:self._rendering=False
+        self["menu"].set_focus_active(self.focus=="rows" and not self.is_home())
+        self["world_menu"].set_focus_active(self.focus=="stations")
+        self.render_nav();self.update_detail();self._guide_schedule();self._guide_apply();self._poll_guide()
+
+def set_home_display(self):
+        home=self.is_home()
+        if self.yt_grid.enabled():
+            self.home_display=False;self.live_display=False;self.right_mode=False
+            self.live_video(False);self.live_slot.clear();self.art_slot.clear();self.poster_slot.clear();self._hide_radio_detail()
+            self.preview_stop.set();self.preview_target=None
+            for k in ('welcome_art','menu','world_menu','heading','count','detail_heading','world_count','world_notice','live_unavailable','detail_picon_bg','detail_picon_border')+self.live_fields+self.generic_fields+self.iptv_detail_fields+self.saved_fields+self.saved_art_fields+self.poster_fields+self.category_fields+('category_live','category_films','category_series'):
+                self[k].hide()
+            self.yt_grid.mount();return
+        if self.yt_grid.active:
+            self.yt_grid.hide();self.live_display=None
+            for k in ('menu','heading','count','detail_heading'):self[k].show()
+        live=home or self.focus=="nav" and not self._iptv_detail_page() and not False and not self._radio_group_page() and not ((self.youtube_module() or self.continuous_iptv()) and self.world_browse()) and not self._import_panel();dual=(self.world_browse() or self._import_panel()) and not live
+        # Center welcome art belongs only to the actual portal homepage.
+        # The right-hand PiG is independent and follows left-menu focus.
+        self.home_display=home
+        (self["welcome_art"].show if home else self["welcome_art"].hide)()
+        if live==self.live_display and dual==self.right_mode:
+            self._radio_browse_update();return
+        self.live_display=live;self.right_mode=dual
+        self._radio_browse_update()
+        self["detail_heading"].setText(_portal_tr("Import účtov" if self._import_panel() else "Živá TV" if live else (_portal_tr("Videá") if self.youtube_module() else "Rádiové stanice" if self.radio_module() else {"live":"TV stanice","films":"Filmy","series":"Seriály"}.get(self.portal.page.active_menu,"Obsah") if self.continuous_iptv() else _portal_tr("Webkamery") if self.portal.page.active_menu in ("cameras","cat_camera","all_camera","fav_camera","hist_camera") else _portal_tr("TV stanice")) if dual else _portal_tr("Podrobnosti")))
+        for k in self.generic_fields:(self[k].hide if live or dual else self[k].show)()
+        for k in ("world_menu","world_count"):(self[k].show if dual else self[k].hide)()
+        (self["world_notice"].show if dual and not self.world_rows else self["world_notice"].hide)()
+        for k in self.live_fields:(self[k].show if live else self[k].hide)()
+        self["detail_picon_bg"].hide();self["detail_picon_border"].hide()
+        for k in self.iptv_detail_fields+self.saved_fields+self.saved_art_fields:self[k].hide()
+        self.art_slot.clear();self.poster_slot.clear();self._hide_radio_detail()
+        for k in self.poster_fields+self.category_fields+("category_live","category_films","category_series"):self[k].hide()
+        self.preview_stop.set();self.preview_target=None;self.preview_item=None;self.preview_key=None
+        if live:
+            self.live_due=0.;self.refresh_live()
+        else:
+            self.live_video(False);self.live_slot.clear();self["live_unavailable"].hide();self.live_info=LiveInfo()
+
+def update_detail(self):
+        if self._rendering:return
+        if self.yt_grid.active:self.yt_grid.paint();return
+        if self.live_display:return
+        if self.radio_module() and not self.right_mode and not self._radio_now_visible():self['detail_heading'].setText(_portal_tr(_portal_tr('Podrobnosti')))
+        if self._radio_now_visible():
+            if (self._radio_station_list() or self._radio_group_page()) and self.focus=="rows":self._remember_center(self._center_item())
+            self._radio_background_detail();self["key_green"].setText(_portal_tr(_portal_tr("Otvoriť") if self._radio_group_page() else _portal_tr("Prehrať")));return
+        if self._radio_group_page():
+            self._radio_group_artwork(self._center_item());return
+        if False:
+            self._world_group_artwork(self._center_item());return
+        if self.world_saved():
+            self._saved_artwork(self._center_item());return
+        for k in self.saved_fields+self.saved_art_fields:self[k].hide()
+        if self._import_panel():
+            item=self._right_item()
+            self['key_green'].setText(_portal_tr('Importovať' if item and item.id.startswith('portal-file:file:') else _portal_tr('Otvoriť')))
+            self['key_blue'].setText(_portal_tr(''));return
+        if self.right_mode:
+            self._world_center()
+            item=self._right_item() if self.focus=="stations" else None
+            self["key_blue"].setText(_portal_tr("Zdroje" if item and "sources" in item.contexts else _portal_tr("Možnosti") if item and "manage" in item.contexts else _portal_tr("Informácie") if item and "details" in item.contexts else ""))
+            self["key_green"].setText(_portal_tr(_portal_tr("Prehrať") if self.focus=="stations" else _portal_tr("Otvoriť")))
+            if self.radio_module():self["key_blue"].setText(_portal_tr(_portal_tr("YouTube skladba")))
+            return
+        item=self._center_item() if self.focus=='nav' and self._iptv_detail_page() else self.selected()
+        controller=self.portal.controller;page=self.portal.page
+        key=(id(controller),id(page),item.id) if item and (self.focus=='rows' or self._iptv_detail_page()) else None
+        if key!=self.preview_key:
+            self.preview_stop.set();self.preview_stop=Event();self.preview_key=key;self.preview_item=None;self.preview_target=None
+            # IPTV entries have provider-derived IDs live:/films:/series:/
+            # episode:. The generic prefix list must not exclude these rows.
+            iptv_art=bool(self.continuous_iptv() and item and item.badge in ('TV','FILM','SER'))
+            if item and (not item.artwork or iptv_art and item.badge in ('FILM','SER') and not item.description) and (iptv_art or page.id=='radio:recordings' or item.id.startswith(('station:','world:row:','item:','video:'))) and callable(getattr(controller,'preview_row',None)):
+                self.preview_target=(key,controller,page,item,self.preview_stop);self.preview_due=monotonic()+.1
+        elif self.preview_item is not None:item=self.preview_item
+        if self.portal.page.id!="iptv:setup":
+            self["key_blue"].setText(_portal_tr("Zdroje" if item and "sources" in item.contexts else _portal_tr("Možnosti") if item and "manage" in item.contexts else "Archív" if item and "archive" in item.contexts else "EPG" if item and "epg" in item.contexts else _portal_tr("Informácie") if item and "details" in item.contexts else "Ďalšia strana" if not self.continuous_module() and self.offset+60<len(self.portal.page.rows) else ""))
+        if self._iptv_delete_target(item):self["key_blue"].setText(_portal_tr(_portal_tr("Odstrániť")))
+        elif page.id=="home" and self.portal.home_filter=="iptv":self["key_blue"].setText(_portal_tr(""))
+        if self._radio_detail(item):
+            if self._radio_station_list():self._remember_center(item)
+            self._render_radio_detail(item);self["key_blue"].setText(_portal_tr(_portal_tr("YouTube skladba")));return
+        self._hide_radio_detail()
+        if self.youtube_module() and item and item.id.startswith("video:"):self["key_green"].setText(_portal_tr(_portal_tr("Prehrať")))
+        if self.continuous_iptv() and page.heading=='Importovať účty':
+            self["key_green"].setText(_portal_tr("Importovať" if item and item.id.startswith('portal-file:file:') else _portal_tr("Otvoriť")))
+        if self.continuous_iptv() and page.id.startswith('iptv:items:'):
+            entry=getattr(controller,'mapping',{}).get(item.id) if item else None
+            self["key_green"].setText(_portal_tr(_portal_tr("Prehrať") if entry and entry.address else _portal_tr("Otvoriť")))
+        self["detail_name"].setText(row_title(item) if item else "");self["detail_category"].setText(row_subtitle(item) if item else "")
+        self["badge"].setText(item.badge if item else "");self["badge"].show()
+        picon=bool(item and item.badge=='TV' and self.portal.source and self.portal.source.module=='iptv')
+        empty_iptv=bool(self.portal.source and self.portal.source.module=="iptv" and item and not item.badge and not item.artwork)
+        for k in ("detail_bg","badge_bg"):(self[k].hide if picon or empty_iptv else self[k].show)()
+        for k in ("detail_picon_bg","detail_picon_border"):(self[k].show if picon else self[k].hide)()
+        artwork=item.artwork if item else ""
+        poster=self._is_poster(item);category=self._is_category(item)
+        for k in self.category_fields:(self[k].show if category else self[k].hide)()
+        for k in ("live","films","series"):(self["category_"+k].show if category==k else self["category_"+k].hide)()
+        if category:
+            self.art_slot.clear();self.poster_slot.clear()
+            for k in self.generic_fields+self.poster_fields:self[k].hide()
+            self["category_name"].setText(item.title)
+            self["category_kind"].setText(self._iptv_count_label(int(item.subtitle),"live") if category=="live" and item.subtitle.isdigit() else item.subtitle+(' · '+dict(item.details)['Počet'] if dict(item.details).get('Počet') else ''))
+            self["category_source_key"].setText(_portal_tr(_portal_tr("Zdroj")))
+            self["category_source_value"].setText(dict(item.details).get("Zdroj",""))
+        elif poster:
+            self.art_slot.clear()
+            for k in self.generic_fields:self[k].hide()
+            for k in self.poster_fields:self[k].show()
+            values=dict(item.details)
+            self["poster_badge"].hide()
+
+            self["poster_name"].setText(item.title)
+            self["poster_description"].setText(item.description or item.subtitle)
+            self["poster_format"].setText(("Formát: "+values["Formát"]) if values.get("Formát") else "")
+            self["poster_source_key"].setText(_portal_tr(_portal_tr("Zdroj")))
+            self["poster_source_value"].setText(values.get("Zdroj",""))
+            if self.poster_slot.path!=artwork:self.poster_slot.load(artwork)
+            if self.poster_slot.committed:self._poster_ready()
+            else:self["category_films" if item.badge=="FILM" else "category_series"].show()
+        else:
+            self.poster_slot.clear()
+            for k in self.poster_fields:self[k].hide()
+            if self.art_slot.path!=artwork:self.art_slot.load(artwork)
+            if self.art_slot.committed:self["badge"].hide()
+        for i in range(4):
+            k,v=item.details[i] if item and i<len(item.details) else ("","")
+            self["detail_key%d"%i].setText(_portal_tr(k));self["detail_val%d"%i].setText(detail_value(item,k,v))
+        self._detail_programme()
+
+def _detail_programme(self):
+        if self.live_display or False or self._radio_group_page():return
+        if self.world_saved():self._saved_programme(self._center_item());return
+        item=self._center_item() if self.focus=='nav' and self._iptv_detail_page() else self.selected()
+        if self._radio_now_visible() or self._radio_detail(item):return
+        live=bool(self.portal.source and self.portal.source.module=='iptv' and item and self.focus=='rows' and item.badge=='TV')
+        for k in self.iptv_generic_text:(self[k].hide if live or self._is_poster(item) or self._is_category(item) else self[k].show)()
+        for k in self.iptv_detail_fields:(self[k].show if live else self[k].hide)()
+        if not live:return
+        page_key=(id(self.portal.controller),id(self.portal.page),self.offset)
+        value=self.guide_values.get(item.id) if self.guide_page==page_key else None
+        now=int(time())
+        events=[x for x in self._events(value) if x[2]>now]
+        self["iptv_detail_name"].setText(item.title)
+        self["iptv_program_heading"].setText(_portal_tr("TV program") if events else _portal_tr("Program nie je dostupný"))
+        source=next((v for k,v in item.details if k=="Zdroj"),self.portal.source.label)
+        self["iptv_source_key"].setText(_portal_tr("Zdroj"))
+        self["iptv_source_value"].setText(source)
+        for i in range(4):
+            if i<len(events):
+                title,start,end=events[i]
+                mark="▶ " if start<=now<end else ""
+                stamp=mark+datetime.fromtimestamp(start).strftime("%H:%M")+"–"+datetime.fromtimestamp(end).strftime("%H:%M")
+                self["iptv_epg_time%d"%i].setText(stamp)
+                self["iptv_epg_title%d"%i].setText(title)
+            else:
+                self["iptv_epg_time%d"%i].setText("")
+                self["iptv_epg_title%d"%i].setText("")
+
+def select(self):
+        if self.is_home() and self.focus=='nav' and self.selected() and self.selected().id=='portal-settings':
+            from .portal_settings_screen import PortalSettingsScreen
+            def done(value=None):
+                if value=='warder-portal-reopen' and self.is_home():self.close(value)
+                elif value=='settings-changed' and self.auto_update:self.auto_update.mode_changed()
+            try:self.session.openWithCallback(done,PortalSettingsScreen,self.versions)
+            except Exception:self['notice'].setText(_portal_tr('Nastavenia sa nepodarilo otvoriť'))
+            return
+        if self.yt_grid.active and self.yt_grid.select():return
+        if self._search_hovered():self._enter_search();return
+        if self.iptv_hover and self.portal.pending:return
+        item=self.selected()
+        if self._import_panel():
+            if item and self.portal.import_browser(item.id):self['notice'].setText(_portal_tr(_portal_tr('Načítavam…')))
+            return
+        if self.continuous_iptv() and self.focus=='rows' and self.portal.page.heading=='Správa účtov' and item and item.id=='import':
+            self._open_import_panel();return
+        if self.world_browse() and self.focus in ("rows","stations"):
+            if self.focus=="rows":
+                if self.youtube_module() and item and item.id in ("yt-categories","yt-account"):
+                    self.portal.choose(item.id,"row");self["notice"].setText(_portal_tr(_portal_tr("Načítavam…")))
+                else:self.right()
+            elif item and self.portal.world_station(item.id):
+                self.guide_stop.set();self.guide_query=None;self["notice"].setText(_portal_tr(_portal_tr("Načítavam…")))
+            return
+        if self.continuous_module() and self.focus=="nav" and item and item.id==self.portal.page.active_menu and item.id not in ("search","yt-search") and self.portal.page.rows and not self.portal.pending:
+            self.right();return
+        if item and item.enabled and self.portal.choose(item.id,"menu" if self.focus=="nav" else "row"):
+            if (self._iptv_detail_page() or False or self._radio_group_page() or self._radio_station_list()) and self.focus=='rows':
+                self.world_remembered[id(self.portal.page)]=item.id
+                if len(self.world_remembered)>16:self.world_remembered.pop(next(iter(self.world_remembered)))
+            # In the radio shortcut, one OK on an explicitly chosen result is
+            # enough; the existing YouTube detail action still validates identity.
+            if self._radio_song_mode and self.focus=="rows" and item.id.startswith("video:") and self.portal.source and self.portal.source.module=="youtube":
+                self._radio_song_selected=item.id.split(":")[1]
+            if self.radio_module() and self.focus=="rows" and item.id.startswith("next:"):self.radio_append_index=(self.portal.page.active_menu,self["menu"].getSelectedIndex())
+            if self.portal.pending:
+                self.guide_stop.set();self.guide_query=None
+                if self.portal.page.id=="home":self.render()
+                self["notice"].setText(_portal_tr(_portal_tr("Načítavam…")))
+            else:self.reset_focus();self.render()
+def install(cls):
+    for name in ('_radio_group_page','_radio_group_artwork'):
+        setattr(cls,name,globals()[name])
+    def only_radio(name,method):
+        original=getattr(cls,name)
+        def routed(self,*a,**kw):
+            return method(self,*a,**kw) if self.radio_module() else original(self,*a,**kw)
+        setattr(cls,name,routed)
+    only_radio('world_browse',lambda self:False)
+    for name in ('_radio_now_visible','render','set_home_display','update_detail','_detail_programme','select'):
+        only_radio(name,globals()[name])
