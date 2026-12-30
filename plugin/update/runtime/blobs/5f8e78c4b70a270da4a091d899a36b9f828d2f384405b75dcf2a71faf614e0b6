@@ -1,0 +1,57 @@
+"""One signed background update check per Portal opening. No GUI restart.
+Private development transport remains a local file; production only uses the
+immutable pinned feed. Never reload while a module or player is active.
+"""
+from pathlib import Path
+from time import monotonic
+from threading import Event,Thread
+from queue import Queue,Empty
+from . import portal_update_bootstrap as updater
+from . import package_upgrade
+from .common_settings import Settings
+class AutoUpdate:
+    def __init__(self,settings=None,store=None,feed=None,base=None):
+        self.settings=settings or Settings();self.store=store or updater.RuntimeStore();self.base=Path(base) if base else getattr(updater,"BASE_RUNTIME",Path(updater.__file__).resolve().parent)
+        from .update_feed import make_feed
+        self.feed=feed or make_feed(self.store,self.base)
+        self.stop_event=Event();self.results=Queue();self.thread=None;self.started_after=monotonic();self.pending_reopen=False;self.status='';self.checked_this_open=False
+    def tick(self,idle):
+        if self.stop_event.is_set():return None
+        try:kind,message=self.results.get_nowait();self.status=message;self.pending_reopen=kind=='applied'
+        except Empty:pass
+        if self.pending_reopen and idle:return 'warder-portal-reopen'
+        if not idle or self.checked_this_open or self.thread and self.thread.is_alive() or monotonic()<self.started_after:return None
+        try:prefs=self.settings.read()
+        except (OSError,ValueError):return None
+        mode=prefs['update_mode']
+        if mode=='manual':return None
+        # A new Portal open always checks the feed, even after a recent
+        # successful check. Staging may finish in background; reopening stays deferred until idle.
+        # No development ZIP present means no test input, not a network error.
+        local=getattr(self.feed,'PATH',None)
+        if local is not None and not Path(local).is_file():return None
+        discover=getattr(self.feed,'has_local_candidate',None)
+        if callable(discover) and not discover():return None
+        self.checked_this_open=True;stop=self.stop_event
+        def run():
+            try:
+                if package_upgrade.available(self.feed) is not None:
+                    self.results.put(('ready','Dostupná aktualizácia • Nastavenia'));return
+                raw,sig=self.feed.manifest()
+                if stop.is_set():return
+                target,files,bytes_count=updater.plan_download(raw,sig,self.base,self.store);current=self.store.current()
+                if (current and current[0].name==target.name) or not updater.newer(target,self.base,current):self.results.put(('current',''));return
+                if mode=='notify':self.results.put(('ready','Dostupná aktualizácia • Nastavenia'));return
+                # User can change the global mode while the check is running.
+                if stop.is_set() or self.settings.mode()!='auto':return
+                self.store.stage(raw,sig,self.feed.blob,self.base,stop)
+                self.results.put(('applied','Aktualizácia pripravená'))
+            except Exception:
+                if not stop.is_set():self.results.put(('error',''))
+            finally:
+                if not stop.is_set():
+                    try:self.settings.checked()
+                    except (OSError,ValueError):pass
+        self.thread=Thread(target=run,daemon=True,name='warder-portal-auto-update');self.thread.start();return None
+    def stop(self):self.stop_event.set()
+    def mode_changed(self):self.checked_this_open=False;self.started_after=monotonic()
