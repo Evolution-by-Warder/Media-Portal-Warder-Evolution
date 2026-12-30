@@ -1,0 +1,162 @@
+"""One native Warder options panel, matching the old start/stop menu workflow."""
+from html import escape
+from .portal_locale import tr as _portal_tr
+from pathlib import Path
+from time import monotonic
+from Components.ActionMap import ActionMap
+from Components.Label import Label
+from Screens.Screen import Screen
+from enigma import getDesktop
+from .layout import PortalList
+from .model import Item
+
+def menu_skin(width,height):
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f)
+    root=Path(__file__).parent/'ui';suffix='fhd' if width>=1600 else 'hd';rh=n(86)
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    return (('<screen name="WarderRadioOptions" position="%d,%d" size="%d,%d" flags="wfNoBorder" backgroundColor="#ff000000" transparent="1" zPosition="20">'%((width-n(801))//2,(height-n(794))//2,n(801),n(794)))+
+        ('<ePixmap pixmap="%s" %s alphatest="blend" zPosition="1" scale="1" />'%(escape(str(root/('glass-panel-801-'+suffix+'.png')),quote=True),g(0,0,801,794)))+
+        ('<widget name="heading" %s font="Regular;%d" foregroundColor="#d8c394" transparent="1" zPosition="3" />'%(g(24,12,750,50),n(32)))+
+        ('<widget name="menu" %s transparent="1" backgroundColor="#ff000000" backgroundColorSelected="#ff000000" scrollbarMode="showOnDemand" scrollbarForegroundColor="#b89b56" selectionPixmap="%s" zPosition="2" />'%(g(16,80,745,8*86),escape(str(root/('selected-'+suffix+'.png')),quote=True)))+
+        '</screen>',rh,f)
+class RadioOptions(Screen):
+    def __init__(self,session,rows,heading="Možnosti rádia",selected="",submenus=None):
+        d=getDesktop(0).size();self.skin,rh,f=menu_skin(d.width(),d.height());Screen.__init__(self,session)
+        self.rows=tuple(rows);self['heading']=Label(_portal_tr(heading));self['menu']=PortalList(rh,f);self['menu'].set_rows(self.rows)
+        self.submenus=dict(submenus or {});self.parent_menu=None
+        self['actions']=ActionMap(['OkCancelActions','DirectionActions','ColorActions','NavigationActions'],{'ok':self.choose,'green':self.choose,'cancel':self.back,'red':self.back,'up':self['menu'].up,'down':self['menu'].down,'pageUp':lambda:self['menu'].page_move(-1),'pageDown':lambda:self['menu'].page_move(1),'chplus':lambda:self['menu'].page_move(-1),'chminus':lambda:self['menu'].page_move(1)},-5)
+        self.initial_selection=selected
+        if selected:self.onLayoutFinish.append(self._focus_initial)
+    def _focus_initial(self):self.focus(self.initial_selection)
+    def focus(self,selected):
+        index=next((i for i,row in enumerate(self.rows) if row.id==selected),0)
+        move=getattr(self['menu'],'moveToIndex',None) or getattr(self['menu'],'move',None)
+        if callable(move):move(index)
+    def replace(self,heading,rows,selected):
+        self.rows=tuple(rows);self['heading'].setText(_portal_tr(heading));self['menu'].set_rows(self.rows);self.focus(selected)
+    def back(self):
+        if self.parent_menu is None:self.close();return
+        heading,rows,selected=self.parent_menu;self.parent_menu=None
+        self.replace(heading,rows,selected)
+    def choose(self):
+        i=self['menu'].getSelectedIndex()
+        if not (isinstance(i,int) and 0<=i<len(self.rows) and self.rows[i].enabled):return
+        key=self.rows[i].id
+        if key in self.submenus:
+            self.parent_menu=(self['heading'].getText() if hasattr(self['heading'],'getText') else 'Možnosti rádia',self.rows,key)
+            self.replace(*self.submenus[key]);return
+        self.close(key)
+
+def delete_skin(width,height):
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f)
+    root=Path(__file__).parent/'ui';suffix='fhd' if width>=1600 else 'hd';rh=n(86)
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    w,h=801,382
+    body=['<screen name="WarderRadioDeleteConfirm" position="%d,%d" size="%d,%d" flags="wfNoBorder" backgroundColor="#ff000000" transparent="1" zPosition="20">'%((width-n(w))//2,(height-n(h))//2,n(w),n(h))]
+    body.append('<ePixmap pixmap="%s" %s alphatest="blend" zPosition="1" scale="1" />'%(escape(str(root/('glass-panel-801-'+suffix+'.png')),quote=True),g(0,0,w,h)))
+    def label(name,x,y,width,height,font,color):
+        body.append('<widget name="%s" %s font="Regular;%d" foregroundColor="%s" valign="center" transparent="1" zPosition="3" />'%(name,g(x,y,width,height),n(font),color))
+    label('heading',24,8,753,49,32,'#d8c394');label('question',28,62,745,40,27,'#eeeeee');label('recording',28,105,745,68,26,'#d8c394')
+    body.append('<eLabel %s backgroundColor="#b89b56" zPosition="2" />'%g(24,181,753,2))
+    body.append('<widget name="menu" %s transparent="1" backgroundColor="#ff000000" backgroundColorSelected="#ff000000" scrollbarMode="showNever" selectionPixmap="%s" zPosition="3" />'%(g(16,190,745,172),escape(str(root/('selected-'+suffix+'.png')),quote=True)))
+    return ''.join(body)+'</screen>',rh,f
+
+class RadioDeleteConfirm(Screen):
+    """Themed exact-file confirmation; cancel is the safe default."""
+    def __init__(self,session,title):
+        d=getDesktop(0).size();self.skin,rh,f=delete_skin(d.width(),d.height());Screen.__init__(self,session)
+        self['heading']=Label(_portal_tr('Odstrániť nahrávku'));self['question']=Label(_portal_tr('Odstrániť túto nahrávku?'));self['recording']=Label(title)
+        self['menu']=PortalList(rh,f);self['menu'].set_rows((Item('no','Nie'),Item('yes','Áno, odstrániť')))
+        self['actions']=ActionMap(['OkCancelActions','DirectionActions','ColorActions'],{'ok':self.choose,'green':self.choose,'cancel':self.cancel,'red':self.cancel,'up':self['menu'].up,'down':self['menu'].down},-5)
+    def cancel(self):self.close(False)
+    def choose(self):self.close(self['menu'].getSelectedIndex()==1)
+
+
+def openpli_radio_menu(os_release=Path('/etc/os-release')):
+    """Use the already visible Portal framebuffer on OpenPLi images only."""
+    try:
+        from Components.SystemInfo import BoxInfo
+        names=tuple(str(BoxInfo.getItem(key, '') or '').strip().lower()
+                    for key in ('displaydistro', 'distro'))
+        if any(names):return 'openpli' in names
+    except (ImportError, AttributeError, TypeError):
+        pass
+    # OpenPLi 9.0 predates BoxInfo. Yocto's distro ID is a local image marker.
+    try:
+        for line in os_release.read_text().splitlines():
+            if line.startswith('ID='):return line[3:].strip().strip('"\'').lower()=='openpli'
+    except (OSError, UnicodeError):
+        pass
+    return False
+
+
+def inline_menu_skin(skin, width, height):
+    """Same Warder options panel, contained within the active screen."""
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f)
+    x=(n(1920)-n(801))//2;y=(n(1080)-n(794))//2
+    root=Path(__file__).parent/'ui';suffix='fhd' if n(1920)>=1600 else 'hd'
+    def g(a,b,w,h):return 'position="%d,%d" size="%d,%d"'%(x+n(a),y+n(b),n(w),n(h))
+    panel=escape(str(root/('glass-panel-801-'+suffix+'.png')),quote=True)
+    selection=escape(str(root/('selected-'+suffix+'.png')),quote=True)
+    widgets=(
+        '<widget name="radio_inline_panel" %s pixmap="%s" alphatest="blend" zPosition="20" scale="1" />'%(g(0,0,801,794),panel),
+        '<widget name="radio_inline_heading" %s font="Regular;%d" foregroundColor="#d8c394" transparent="1" zPosition="22" />'%(g(24,12,750,50),n(32)),
+        '<widget name="radio_inline_rows" %s transparent="1" backgroundColor="#ff000000" backgroundColorSelected="#ff000000" scrollbarMode="showOnDemand" scrollbarForegroundColor="#b89b56" selectionPixmap="%s" zPosition="21" />'%(g(16,80,745,8*86),selection),
+    )
+    assert skin.endswith('</screen>')
+    return skin[:-len('</screen>')]+''.join(widgets)+'</screen>'
+
+
+class InlineRadioOptions:
+    """Modal input ownership without hiding Portal or changing service playback."""
+    focus=RadioOptions.focus
+    replace=RadioOptions.replace
+    back=RadioOptions.back
+    choose=RadioOptions.choose
+
+    def __init__(self, parent, rowheight, factor):
+        from Components.Pixmap import Pixmap
+        self.parent=parent;self.active=False;self.callback=None;self.maps=[]
+        parent['radio_inline_panel']=Pixmap()
+        parent['radio_inline_heading']=Label('')
+        parent['radio_inline_rows']=PortalList(rowheight,factor)
+        self.widgets=('radio_inline_panel','radio_inline_heading','radio_inline_rows')
+        for name in self.widgets:parent[name].hide()
+        parent['radio_inline_actions']=ActionMap(['OkCancelActions','DirectionActions','ColorActions','NavigationActions','MenuActions'],{
+            'ok':self.choose,'green':self.choose,'cancel':self.back,'red':self.back,'menu':lambda:1,
+            'up':self['menu'].up,'down':self['menu'].down,
+            'pageUp':lambda:self['menu'].page_move(-1),'pageDown':lambda:self['menu'].page_move(1),
+            'chplus':lambda:self['menu'].page_move(-1),'chminus':lambda:self['menu'].page_move(1),
+        },-20)
+        parent['radio_inline_actions'].setEnabled(False)
+
+    def __getitem__(self,key):
+        return self.parent['radio_inline_heading' if key=='heading' else 'radio_inline_rows']
+
+    def open(self,callback,rows,heading='Možnosti rádia',selected='',submenus=None):
+        if self.active:return
+        self.rows=tuple(rows);self.submenus=dict(submenus or {});self.parent_menu=None
+        self.callback=callback;self.active=True
+        self.parent.radio_idle=monotonic()
+        try:
+            self.replace(heading,self.rows,selected)
+            self['menu'].set_focus_active(True)
+            for name in ('actions','horizontalActions'):
+                if name in self.parent:
+                    action=self.parent[name];self.maps.append((action,action.enabled));action.setEnabled(False)
+            for name in self.widgets:self.parent[name].show()
+            self.parent['radio_inline_actions'].setEnabled(True)
+        except Exception:
+            self._reset();raise
+
+    def _reset(self):
+        self.active=False;self.callback=None;self.parent_menu=None
+        self.parent['radio_inline_actions'].setEnabled(False)
+        for name in self.widgets:self.parent[name].hide()
+        for action,enabled in self.maps:action.setEnabled(enabled)
+        self.maps=[];self.parent.radio_idle=monotonic()
+
+    def close(self,key=None):
+        if not self.active:return
+        callback=self.callback;self._reset()
+        if callback:callback(key)
