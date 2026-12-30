@@ -1,0 +1,144 @@
+"""Offer a signed full IPK from the same menu as incremental updates."""
+from dataclasses import dataclass
+from pathlib import Path
+import base64, hashlib, json, os, re, shutil, subprocess, tempfile
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from . import portal_update_bootstrap as updater
+
+REPO='Evolution-by-Warder/Media-Portal-Warder-Evolution'
+PACKAGE='enigma2-plugin-extensions-mediaportal-warder-evolution'
+FEED='https://raw.githubusercontent.com/'+REPO+'/main/plugin/update/stable.json'
+MAX_PACKAGE=128*1024*1024
+VERSION=re.compile(r'(\d+)\.(\d+)\.(\d+)-(\d+)\Z')
+
+@dataclass(frozen=True)
+class PackageOffer:
+    version:str
+    package_version:str
+    digest:str
+    size:int
+    url:str
+
+def order(version):
+    m=VERSION.fullmatch(version)
+    if not m:raise updater.UpdateError('Invalid IPK version')
+    return tuple(map(int,m.groups()))
+
+def unique(rows):
+    out={}
+    for key,value in rows:
+        if key in out:raise updater.UpdateError('Duplicate package manifest field')
+        out[key]=value
+    return out
+
+def parse_offer(raw,verify=updater.verify):
+    doc=json.loads(raw,object_pairs_hook=unique)
+    if doc.get('schema')!=1 or doc.get('product')!='MediaPortal' or doc.get('channel')!='stable':raise updater.UpdateError('Invalid stable package feed')
+    rel=doc['release']; pair=rel['warder_signature']
+    signed=base64.b64decode(pair['manifest_b64'],validate=True);sig=base64.b64decode(pair['podpis_b64'],validate=True)
+    verify(signed,sig)
+    m=json.loads(signed,object_pairs_hook=unique)
+    expected={'schema':1,'kanal':'stable','projekt':REPO,'balik':PACKAGE,'verzia':rel['version'],'sha256':rel['sha256']}
+    if set(m)!=set(expected)|{'commit','verzia_balika'} or any(m[k]!=v for k,v in expected.items()) or not re.fullmatch(r'[0-9a-f]{40}',m['commit']):raise updater.UpdateError('Wrong signed package identity')
+    version=m['verzia'];pv=m['verzia_balika'];order(pv)
+    if pv.rsplit('-',1)[0]!=version or not re.fullmatch(r'[0-9a-f]{64}',m['sha256']):raise updater.UpdateError('Wrong package version or digest')
+    url='https://github.com/'+REPO+'/releases/download/v'+version+'/'+PACKAGE+'_'+version+'_all.ipk'
+    size=rel['bytes']
+    if rel['tag']!='v'+version or rel['url']!=url or type(size) is not int or not 1<=size<=MAX_PACKAGE:raise updater.UpdateError('Invalid package asset')
+    return PackageOffer(version,pv,m['sha256'],size,url)
+
+def installed_version():
+    opkg=shutil.which('opkg') or shutil.which('opkg-cl')
+    if not opkg:return None
+    p=subprocess.run([opkg,'status',PACKAGE],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10,check=False)
+    if p.returncode:return None
+    for paragraph in p.stdout.decode(errors='replace').split('\n\n'):
+        fields=dict(line.split(': ',1) for line in paragraph.splitlines() if ': ' in line and not line.startswith(' '))
+        if fields.get('Package')==PACKAGE and fields.get('Status','').split()[-1:]==['installed']:
+            version=fields.get('Version','');order(version);return version
+    return None
+
+class ReleaseRedirect(HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        p=urlsplit(newurl)
+        if p.scheme!='https' or p.hostname not in ('github.com','release-assets.githubusercontent.com','objects.githubusercontent.com') or p.username or p.password or p.port not in (None,443):raise updater.UpdateError('Invalid package download redirect')
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+def open_url(url):
+    return build_opener(ReleaseRedirect()).open(Request(url,headers={'Accept-Encoding':'identity','User-Agent':'WarderMediaPortal/2'}),timeout=15)
+
+def check_offer(installed=installed_version,opener=open_url):
+    local=installed()
+    if local is None:return None
+    with opener(FEED) as r:
+        raw=r.read(512*1024+1)
+    if len(raw)>512*1024:raise updater.UpdateError('Invalid package feed size')
+    offer=parse_offer(raw)
+    return offer if order(offer.package_version)>order(local) else None
+
+def available(feed):
+    # Never promote a private local ZIP test to a network package install.
+    if hasattr(feed,'has_local_candidate') or getattr(feed,'PATH',None) is not None:return None
+    try:return check_offer()
+    except HTTPError as e:
+        if e.code in (404,410):return None
+        raise updater.UpdateError('Aktualizačný server nie je dostupný') from e
+    except (OSError,TypeError,KeyError,AttributeError,subprocess.SubprocessError) as e:
+        raise updater.UpdateError('Aktualizačný server nie je dostupný') from e
+
+def install(offer,store,stop,started,opener=open_url,installed=installed_version,runner=subprocess.run):
+    # Re-check installed package under the common update lock. No uninstall,
+    # force flag, shell, or manual configuration change. OPKG handles hooks.
+    with store._locked():
+        local=installed()
+        if local is None or order(offer.package_version)<=order(local):raise updater.UpdateError('IPK is already installed or installation is unknown')
+        opkg=shutil.which('opkg') or shutil.which('opkg-cl')
+        if not opkg:raise updater.UpdateError('OPKG is not available')
+        with tempfile.TemporaryDirectory(prefix='warder-portal-ipk-') as tmp:
+            p=Path(tmp)/'update.ipk';digest=hashlib.sha256();size=0
+            with opener(offer.url) as r,p.open('xb') as f:
+                while True:
+                    if stop.is_set():raise InterruptedError('Update cancelled')
+                    buf=r.read(128*1024)
+                    if not buf:break
+                    size+=len(buf)
+                    if size>offer.size:raise updater.UpdateError('IPK size mismatch')
+                    digest.update(buf);f.write(buf)
+                f.flush();os.fsync(f.fileno())
+            if size!=offer.size or digest.hexdigest()!=offer.digest:raise updater.UpdateError('IPK integrity mismatch')
+            if stop.is_set():raise InterruptedError('Update cancelled')
+            started.set()
+            # Do not terminate an OPKG operation after confirmation. The
+            # package postinst owns the one deferred GUI restart.
+            result=runner([opkg,'install',str(p)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
+            if result.returncode or installed()!=offer.package_version:raise updater.UpdateError('OPKG installation did not complete')
+            return offer
+
+# One new user-facing message; existing native translations cover other labels.
+def restart_notice():
+    from .portal_locale import lang
+    messages={
+      'sk':'Nastavenia zostanú zachované. Po inštalácii sa GUI reštartuje.',
+      'cs':'Nastavení zůstanou zachována. Po instalaci se GUI restartuje.',
+      'al':'Cilësimet ruhen. Ndërfaqja riniset pas instalimit.',
+      'de':'Einstellungen bleiben erhalten. Die GUI startet nach der Installation neu.',
+      'el':'Οι ρυθμίσεις διατηρούνται. Το GUI επανεκκινείται μετά την εγκατάσταση.',
+      'en':'Settings are retained. The GUI restarts after installation.',
+      'es':'Se conservan los ajustes. La interfaz se reinicia tras la instalación.',
+      'et':'Seaded säilivad. Pärast paigaldamist taaskäivitub kasutajaliides.',
+      'fa':'تنظیمات حفظ می‌شوند. پس از نصب، رابط کاربری دوباره راه‌اندازی می‌شود.',
+      'fr':'Les paramètres sont conservés. L’interface redémarre après installation.',
+      'hu':'A beállítások megmaradnak. Telepítés után a GUI újraindul.',
+      'it':'Le impostazioni vengono mantenute. La GUI si riavvia dopo l’installazione.',
+      'lt':'Nustatymai išsaugomi. Įdiegus sąsaja paleidžiama iš naujo.',
+      'nl':'Instellingen blijven behouden. De GUI herstart na installatie.',
+      'pl':'Ustawienia zostaną zachowane. Po instalacji GUI uruchomi się ponownie.',
+      'pt':'As definições são mantidas. A interface reinicia após a instalação.',
+      'ro':'Setările se păstrează. Interfața repornește după instalare.',
+      'ru':'Настройки сохраняются. После установки интерфейс перезапустится.',
+      'tr':'Ayarlar korunur. Kurulumdan sonra arayüz yeniden başlatılır.',
+      'zh':'设置将保留。安装后图形界面将重新启动。',
+    }
+    return messages.get(lang(),messages['en'])
