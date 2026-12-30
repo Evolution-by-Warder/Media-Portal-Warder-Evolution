@@ -1,0 +1,631 @@
+"""User-authorized Ministra/Stalker sessions; no account discovery or generated device identities."""
+from urllib.parse import urlsplit,urlunsplit,urlencode,quote
+from urllib.request import build_opener,Request,HTTPRedirectHandler
+from urllib.error import HTTPError
+from threading import RLock
+import json,time,re
+from .accounts import url,clean_title
+from .providers import (Entry,ProviderError,_check,_origin,entry_id,metadata_url,_entry_artwork,
+    programme_description,_XmltvMetadata,_provider_events,_nonexpired,media_format,account_secrets,contains_secrets)
+
+class UnsupportedEndpoint(ProviderError):pass
+class SessionExpired(ProviderError):pass
+class AccessDenied(ProviderError):pass
+
+def _portal_fetch(address,stop,*,headers,limit=64*1024*1024):
+    _check(stop)
+    class Redirect(HTTPRedirectHandler):
+        def redirect_request(self,req,fp,code,msg,headers,newurl):
+            if _origin(newurl)!=_origin(req.full_url):
+                raise ProviderError('Stalker: server presmeroval prihlásenie na inú adresu.')
+            return super().redirect_request(req,fp,code,msg,headers,newurl)
+    try:
+        req=Request(url(address),headers=headers)
+        with build_opener(Redirect()).open(req,timeout=15) as stream:
+            chunks=[];size=0
+            while True:
+                _check(stop);part=stream.read(128*1024)
+                if not part:break
+                size+=len(part)
+                if size>limit:raise ProviderError('Zoznam je príliš veľký.')
+                chunks.append(part)
+            return b''.join(chunks)
+    except HTTPError as exc:
+        if exc.code in (404,405,501):raise UnsupportedEndpoint('Stalker: požadovaná funkcia nie je dostupná.') from None
+        if exc.code==401:raise SessionExpired('Stalker: relácia vypršala.') from None
+        if exc.code==403:raise AccessDenied('Stalker: server odmietol prihlásenie.') from None
+        raise ProviderError('Server neposkytol požadovaný zoznam.') from None
+    except (InterruptedError,ProviderError):raise
+    except (OSError,ValueError):raise ProviderError('Server neposkytol požadovaný zoznam.') from None
+
+def _endpoints(address):
+    p=urlsplit(address);path=p.path.rstrip('/')
+    if path.lower().endswith('.php'):
+        return (address,)
+    root=path[:-2] if path.endswith('/c') else path
+    return tuple(urlunsplit((p.scheme,p.netloc,root+x,'','')) for x in ('/server/load.php','/portal.php'))
+
+def _rows(doc):
+    if isinstance(doc,list):return doc
+    if isinstance(doc,dict):
+        for key in ('data','items','channels','results'):
+            if isinstance(doc.get(key),list):return doc[key]
+    return None
+
+def _id(row,*keys):
+    for k in keys:
+        v=row.get(k)
+        if isinstance(v,(str,int)) and not isinstance(v,bool) and str(v):return str(v)
+    return ''
+
+def _poster_urls(row,base):
+    """Provider poster fields, in display priority; nested documented image records."""
+    names=('cover_big','poster','poster_path','movie_image','screenshot_uri','cover','pic','screenshot','picture','image','stream_icon','icon')
+    seen=set()
+    def values(value,depth=0):
+        if depth>3:return
+        if isinstance(value,(list,tuple)):
+            for child in value[:12]:yield from values(child,depth+1)
+        else:
+            if isinstance(value,str) and value.strip().casefold() in ('','0','-','n/a','na','none','null','undefined','about:blank'):return
+            uri=metadata_url(value,base)
+            if uri:yield uri
+    for data in (row,*(row.get(k) for k in ('info','movie_data','images','artwork') if isinstance(row.get(k),dict))):
+        for key in names:
+            for uri in values(data.get(key)):
+                if uri not in seen:
+                    seen.add(uri);yield uri
+                    if len(seen)>=8:return
+
+def _webp_dimensions(w,h):
+    if not (16<=w<=2048 and 16<=h<=2048 and w*h<=4*1024*1024):raise ValueError('Artwork dimensions out of bounds')
+
+def _native_webp(raw):
+    """Optional receiver libwebp. No new mandatory package or process."""
+    import ctypes as c
+    library=None
+    for name in ('libwebp.so.7','libwebp.so.6','libwebp.so.5','libwebp.so'):
+        try:library=c.CDLL(name);break
+        except OSError:continue
+    if library is None:raise ValueError('WebP decoder unavailable')
+    info=library.WebPGetInfo;info.argtypes=(c.c_char_p,c.c_size_t,c.POINTER(c.c_int),c.POINTER(c.c_int));info.restype=c.c_int
+    width=c.c_int();height=c.c_int()
+    if not info(raw,len(raw),c.byref(width),c.byref(height)):raise ValueError('Invalid WebP artwork')
+    w,h=width.value,height.value;_webp_dimensions(w,h)
+    data=c.create_string_buffer(w*h*4)
+    decode=library.WebPDecodeRGBAInto;decode.argtypes=(c.c_char_p,c.c_size_t,c.c_void_p,c.c_size_t,c.c_int);decode.restype=c.c_void_p
+    if not decode(raw,len(raw),data,len(data),w*4):raise ValueError('Invalid WebP artwork')
+    return w,h,data.raw
+
+def _rgba_png(w,h,data):
+    import struct,zlib
+    def chunk(kind,payload):
+        return struct.pack('>I',len(payload))+kind+payload+struct.pack('>I',zlib.crc32(kind+payload)&0xffffffff)
+    rows=b''.join(b'\x00'+data[i:i+w*4] for i in range(0,len(data),w*4))
+    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(rows,6))+chunk(b'IEND',b'')
+
+def normalise_stalker_poster(raw):
+    """Preserve native JPEG/PNG; decode exact WebP bytes to the existing PNG renderer."""
+    from ..artwork import LIMIT,format_of
+    if not (isinstance(raw,bytes) and raw[:4]==b'RIFF' and raw[8:12]==b'WEBP'):return raw
+    if not 16<=len(raw)<=LIMIT or int.from_bytes(raw[4:8],'little')+8!=len(raw):raise ValueError('Invalid WebP artwork')
+    try:
+        from PIL import Image
+        import io
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.format!='WEBP':raise ValueError('Invalid WebP artwork')
+            w,h=im.size;_webp_dimensions(w,h);im=im.convert('RGBA')
+            buf=io.BytesIO();im.save(buf,format='PNG');png=buf.getvalue()
+            if len(png)>LIMIT:
+                scale=(240000/(w*h))**.5;size=(max(16,int(w*scale)),max(16,int(h*scale)))
+                im=im.resize(size,getattr(Image,'Resampling',Image).LANCZOS)
+                buf=io.BytesIO();im.save(buf,format='PNG');png=buf.getvalue()
+    except (ImportError,OSError,ValueError,AttributeError):
+        # Some receiver Pillow builds lack WebP even if PIL is installed.
+        w,h,data=_native_webp(raw)
+        png=_rgba_png(w,h,data)
+        if len(png)>LIMIT:
+            # At most 240k pixels guarantees uncompressed RGBA fits the
+            # existing cache contract. No crop, no change of aspect ratio.
+            scale=(240000/(w*h))**.5;nw=max(16,int(w*scale));nh=max(16,int(h*scale))
+            xs=[min(w-1,i*w//nw)*4 for i in range(nw)]
+            data=b''.join(data[(j*h//nh)*w*4+x:(j*h//nh)*w*4+x+4] for j in range(nh) for x in xs)
+            png=_rgba_png(nw,nh,data)
+    format_of(png)
+    return png
+
+def _poster_title_year(row):
+    title=clean_title(row.get('name') or row.get('title'),'')
+    year=''
+    for data in (row,row.get('info') or {}):
+        if not isinstance(data,dict):continue
+        for key in ('year','release_year','release_date','releasedate','premiere','first_air_date'):
+            m=re.match(r'(19\d{2}|20\d{2})(?:$|[-/])',str(data.get(key) or ''))
+            if m:year=m.group(1);break
+        if year:break
+    match=re.search(r'(?:\s*[(\[]|\s+-?\s*)((?:19|20)\d{2})[)\]]?\s*$',title)
+    if match:
+        if year and year!=match.group(1):return '', ''
+        year=match.group(1);title=title[:match.start()].strip()
+    return title,year
+
+def _series_record(row):
+    return row.get('is_series') in (1,'1',True) or bool(isinstance(row.get('series'),list) and row['series']) or bool(row.get('episodes'))
+
+def _command(row):
+    # A provider command is data, never a command to execute.
+    for k in ('cmd','command','stream_url','url'):
+        v=row.get(k)
+        if isinstance(v,str) and v and len(v)<=8192 and not any(ord(c)<32 for c in v):
+            return v
+    return ''
+
+def _playable(value):
+    if isinstance(value,dict):value=_command(value)
+    if not isinstance(value,str):return ''
+    value=value.strip()
+    for prefix in ('ffmpeg ','ffrt ','auto ','ffplay '):
+        if value.startswith(prefix):value=value[len(prefix):].strip();break
+    if any(c in value for c in ('|','\\','"',"'",';','`')):return ''
+    try:return url(value)
+    except (TypeError,ValueError):return ''
+
+class Stalker:
+    def __init__(self,account,fetch=None,xmltv_fetch=None):
+        self.account=account;self.fetch=fetch or _portal_fetch;self.xmltv_fetch=xmltv_fetch
+        self.endpoints=_endpoints(account.address);self.endpoint='';self._token='';self._profile={};self._lock=RLock()
+        self.cache={};self.commands={};self.category_cache={};self.page_cache={};self.page_totals={};self.page_fingerprints={};self.series_route='series';self._metadata=_XmltvMetadata(xmltv_fetch) if xmltv_fetch else None
+        p=urlsplit(account.address);path=p.path.rstrip('/')
+        if path.endswith('/c'):path=path[:-2]
+        elif path.endswith('/server/load.php'):path=path[:-len('/server/load.php')]
+        elif path.endswith('.php'):path=path.rsplit('/',1)[0]
+        self.base=urlunsplit((p.scheme,p.netloc,path+'/','',''))
+    def _headers(self,token=''):
+        headers={'User-Agent':'Warder Media Portal','Accept':'application/json','Cookie':'mac='+quote(self.account.mac,safe='')}
+        if token:headers['Authorization']='Bearer '+token
+        return headers
+    def _request(self,endpoint,bearer,typ,action,stop,**params):
+        _check(stop)
+        raw=self.fetch(endpoint+'?'+urlencode({'type':typ,'action':action,'JsHttpRequest':'1-xml',**params}),stop,headers=self._headers(bearer))
+        _check(stop)
+        try:doc=json.loads(raw)
+        except (ValueError,TypeError):raise UnsupportedEndpoint('Stalker: server neposkytol platnú odpoveď.') from None
+        if not isinstance(doc,dict):raise UnsupportedEndpoint('Stalker: server neposkytol platnú odpoveď.')
+        payload=doc.get('js',doc)
+        def error(obj):
+            if not isinstance(obj,dict):return
+            status=str(obj.get('status','')).lower();msg=str(obj.get('error','')).lower()
+            if status in ('401','expired','token_expired') or msg in ('token expired','invalid token','session expired'):
+                raise SessionExpired('Stalker: relácia vypršala.')
+            if status in ('403','denied','unauthorized','blocked','disabled') or obj.get('auth') in (0,'0',False) or msg in ('access denied','not authorized','unauthorized','forbidden','account expired'):
+                raise AccessDenied('Stalker: server odmietol prihlásenie.')
+        error(doc);error(payload)
+        if isinstance(payload,str) and payload.strip().lower() in ('authorization failed','access denied','not authorized','unauthorized'):
+            raise AccessDenied('Stalker: server odmietol prihlásenie.')
+        return payload
+    def _session(self,stop):
+        if self._token:return
+        # Only the configured URL and its documented sibling API endpoints.
+        for endpoint in self.endpoints:
+            try:hello=self._request(endpoint,'','stb','handshake',stop,token='')
+            except UnsupportedEndpoint:continue
+            token=hello.get('token') if isinstance(hello,dict) else None
+            if not isinstance(token,str) or not token or len(token)>4096 or any(ord(c)<33 or ord(c)>126 for c in token):
+                raise AccessDenied('Stalker: server odmietol prihlásenie.')
+            profile_fields={}
+            for key,attr in [('stb_type','device_model'),('sn','serial'),('device_id','device_id'),('device_id2','device_id2')]:
+                value=getattr(self.account,attr) or (self.account.serial_short if attr=='serial' else '')
+                if value:profile_fields[key]=value
+            # Explicit, provider-authorized device fields only; do not generate
+            # device serials, fake firmware fingerprints or evade a rejection.
+            profile=self._request(endpoint,token,'stb','get_profile',stop,**profile_fields)
+            if not isinstance(profile,dict) or not profile or str(profile.get('status','')).lower() in ('0','false','inactive'):
+                raise AccessDenied('Stalker: server odmietol prihlásenie.')
+            self.endpoint=endpoint;self._token=token;self._profile=profile;return
+        raise UnsupportedEndpoint('Stalker: požadovaná funkcia nie je dostupná.')
+    def _api(self,typ,action,stop,**params):
+        with self._lock:
+            _check(stop);self._session(stop);endpoint,token=self.endpoint,self._token
+        # The authenticated network request is outside the session lock.
+        # A stalled EPG/logo request cannot delay a selected stream link.
+        try:return self._request(endpoint,token,typ,action,stop,**params)
+        except SessionExpired:
+            # One renewal only on an explicit session-expiry response, not
+            # access denial. Concurrent workers reuse the renewed session.
+            with self._lock:
+                _check(stop)
+                if self._token==token:self._token='';self._profile={}
+                self._session(stop);endpoint,token=self.endpoint,self._token
+            return self._request(endpoint,token,typ,action,stop,**params)
+    def _categories(self,typ,stop):
+        if typ in self.category_cache:return self.category_cache[typ]
+        action='get_genres' if typ=='itv' else 'get_categories'
+        try:doc=self._api(typ,action,stop)
+        except UnsupportedEndpoint:return {}
+        rows=_rows(doc) or []
+        result={_id(r,'id','category_id','genre_id'):clean_title(r.get('title') or r.get('name'),'Ostatné') for r in rows if isinstance(r,dict) and _id(r,'id','category_id','genre_id')}
+        self.category_cache[typ]=result;return result
+    def _paged(self,typ,stop,**params):
+        # Return complete finite provider pagination, not a silently clipped list.
+        seen=set();rows=[];page=1
+        while page<=1000:
+            _check(stop);doc=self._api(typ,'get_ordered_list',stop,p=page,**params);batch=_rows(doc)
+            if batch is None:raise ProviderError('Server neposkytol platný zoznam.')
+            if not batch:return rows
+            added=0
+            for record in batch:
+                if not isinstance(record,dict):continue
+                key=(_id(record,'id','ch_id','stream_id','movie_id','series_id'),_command(record))
+                if key in seen:continue
+                seen.add(key);rows.append(record);added+=1
+            if not added:return rows
+            if isinstance(doc,dict):
+                try:
+                    if int(doc.get('total_items',0))>0 and len(rows)>=int(doc['total_items']):return rows
+                except (TypeError,ValueError):pass
+            elif isinstance(doc,list):return rows
+            page+=1
+        raise ProviderError('Zoznam je príliš veľký.')
+    def catalog(self,kind,stop):
+        if kind in self.cache:return self.cache[kind]
+        typ={'live':'itv','films':'vod','series':'series'}[kind]
+        cats=self._categories(typ,stop)
+        if kind=='live':
+            try:rows=_rows(self._api(typ,'get_all_channels',stop))
+            except UnsupportedEndpoint:rows=None
+            if not rows:rows=self._paged(typ,stop,genre='*')
+        else:
+            if kind=='series' and self.series_route=='vod':typ='vod'
+            try:rows=self._paged(typ,stop,category='*',**({'series':'1'} if kind=='series' and typ=='vod' else {}))
+            except UnsupportedEndpoint:rows=[]
+            if kind=='series' and typ=='series' and not rows:
+                typ='vod'
+                try:rows=self._paged(typ,stop,category='*',series='1')
+                except UnsupportedEndpoint:rows=[]
+                self.series_route='vod'
+                cats=self._categories(typ,stop)
+        self.cache[kind]=self._entries(kind,typ,rows,cats,stop);return self.cache[kind]
+    def _entries(self,kind,typ,rows,cats,stop):
+        output=[];seen=set()
+        for row in rows:
+            _check(stop)
+            if not isinstance(row,dict):continue
+            ident=_id(row,'id','ch_id','stream_id','movie_id','series_id')
+            if not ident:continue
+            eid=entry_id(kind,ident);cmd=_command(row)
+            if eid in seen:continue
+            if kind=='films' and _series_record(row):continue
+            if kind=='series' and typ=='vod' and not _series_record(row):continue
+            if not cmd and kind!='series':continue
+            seen.add(eid);self.commands[eid]=(typ,cmd,row)
+            group_id=_id(row,'tv_genre_id','genre_id','category_id','category')
+            name=clean_title(row.get('name') or row.get('title'),'Položka '+ident)
+            artwork=(_entry_artwork(row,self.base,kind) or metadata_url(row.get('screenshot') or row.get('picture'),self.base)) if kind=='live' else next(_poster_urls(row,self.base),'')
+            epg_id=_id(row,'xmltv_id','tvg_id','epg_channel_id')
+            # address is a harmless opaque marker for native playable-row
+            # navigation; resolve only selected item, never pass marker to player.
+            address=('stalker:'+eid) if cmd and kind!='series' else ''
+            output.append(Entry(eid,name,kind,cats.get(group_id,clean_title(row.get('category_name') or row.get('genre_title'),'Ostatné')),address,artwork,ident,ident if kind=='series' else '',epg_id,programme_description(row.get('description') or row.get('plot')) if kind!='live' else '',media_format('',row.get('container_extension'))))
+        return tuple(output)
+    def category_index(self,kind,stop):
+        typ='vod' if kind=='films' or self.series_route=='vod' else 'series'
+        cats=self._categories(typ,stop)
+        if kind=='series' and typ=='series' and not cats:
+            self.series_route='vod';cats=self._categories('vod',stop)
+        return cats
+    def category_page(self,kind,category,page,stop):
+        key=(kind,category,page)
+        if key in self.page_cache:return self.page_cache[key]
+        typ='vod' if kind=='films' or self.series_route=='vod' else 'series'
+        try:doc=self._api(typ,'get_ordered_list',stop,category=category,p=page,**({'series':'1'} if kind=='series' and typ=='vod' else {}))
+        except UnsupportedEndpoint:doc=[]
+        if kind=='series' and typ=='series' and page==1 and not _rows(doc):
+            # Shared VOD catalogues label their series; never reinterpret an
+            # unmarked film as an episode or switch after access denial.
+            typ='vod'
+            try:doc=self._api(typ,'get_ordered_list',stop,category=category,p=page,series='1')
+            except UnsupportedEndpoint:return (),False
+            self.series_route='vod'
+        rows=_rows(doc)
+        if rows is None:raise ProviderError('Server neposkytol platný zoznam.')
+        entries=self._entries(kind,typ,rows,self._categories(typ,stop),stop)
+        more=bool(rows) and isinstance(doc,dict);total=None
+        if isinstance(doc,dict):
+            try:
+                raw_total=int(doc.get('total_items',0));per=int(doc.get('max_page_items') or len(rows))
+                if raw_total>0 and per>0:
+                    total=raw_total;more=bool(rows) and page*per<total
+            except (TypeError,ValueError):pass
+        # Compare actual raw page identities, not filtered movie/series rows.
+        # Repeated provider pages cannot produce an infinite background loop.
+        fingerprint=frozenset(_id(r,'id','ch_id','stream_id','movie_id','series_id') or _command(r) for r in rows if isinstance(r,dict))
+        fingerprints=self.page_fingerprints.setdefault((kind,category),set())
+        if fingerprint and fingerprint in fingerprints:entries=();more=False
+        elif fingerprint:fingerprints.add(fingerprint)
+        if total is not None:self.page_totals[(kind,category)]=total
+        value=(entries,more);self.page_cache[key]=value;return value
+    def category_total(self,kind,category):
+        return self.page_totals.get((kind,category))
+    def _saved_entry_rows(self,kind,typ,rows,wanted,stop):
+        # Never populate an unrelated catalogue from a targeted response.
+        exact=[r for r in rows if isinstance(r,dict) and entry_id(kind,_id(r,'id','ch_id','stream_id','movie_id','series_id'))==wanted]
+        entries=self._entries(kind,typ,exact,self.category_cache.get(typ,{}),stop)
+        return next((e for e in entries if e.id==wanted and (e.address or e.kind=='series')),None)
+
+    def _saved_cached(self,record):
+        wanted=record['id'];kind=record['kind']
+        with self._lock:pages=tuple(self.cache.values())+tuple(x[0] for x in self.page_cache.values())
+        for entries in pages:
+            for e in entries:
+                if e.id==wanted and e.kind==kind:return e
+        return None
+
+    def saved_lookup(self,record,stop):
+        """Lookup a saved VOD item without scanning unrelated categories.
+        A provider response must match the original hashed identity exactly.
+        """
+        wanted=record['id'];kind=record['kind'];cached=self._saved_cached(record)
+        if cached:return cached
+        if kind not in ('films','series'):return None
+        deadline=time.monotonic()+18
+        def active():
+            _check(stop)
+            return time.monotonic()<deadline
+        def request(typ,action,**kw):
+            if not active():return None
+            try:return self._api(typ,action,stop,**kw)
+            except AccessDenied:raise
+            except ProviderError:return None
+        def direct(typ,**kw):
+            raw=request(typ,'get_ordered_list',p=1,**kw)
+            rows=_rows(raw) or []
+            return self._saved_entry_rows(kind,typ,rows,wanted,stop)
+        # A saved episode already records the exact provider parent ID.
+        # Use the same parent hierarchy endpoint as normal series browsing.
+        # Construct only an identity holder; never manufacture a command.
+        if kind=='series' and wanted.startswith('episode:'):
+            sid=record.get('series_id','')
+            if not isinstance(sid,str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,120}',sid):return None
+            parent=Entry(entry_id('series',sid),clean_title(record.get('series_title'),''),'series','',provider_id=sid,series_id=sid)
+            typ='vod' if self.series_route=='vod' else 'series'
+            parent_id=sid.split(':',1)[0] if re.fullmatch(r'\d+:\d+',sid) else sid
+            # Exact parent only, not category=* or an account-wide page loop.
+            page=1;seen=set()
+            while active():
+                raw=request(typ,'get_ordered_list',p=page,movie_id=parent_id,**({'series':'1'} if typ=='vod' else {}))
+                rows=_rows(raw) or []
+                related=[r for r in rows if isinstance(r,dict) and (_id(r,'id','series_id','movie_id')==sid or _id(r,'id','series_id','movie_id').startswith(parent_id+':'))]
+                if not related:break
+                sig=tuple(_id(r,'id','series_id','movie_id') for r in related)
+                if sig in seen:break
+                seen.add(sig)
+                exact=self._entries('series',typ,[r for r in related if _id(r,'id','series_id','movie_id')==sid],self.category_cache.get(typ,{}),stop)
+                for e in exact:
+                    if e.id!=parent.id:continue
+                    inline=self.commands[e.id][2].get('episodes') or self.commands[e.id][2].get('series')
+                    if isinstance(inline,(list,dict)) and inline:
+                        for ep in self._episodes(e,typ,self.commands[e.id][1],inline,stop):
+                            if ep.id==wanted:return ep
+                    parent=e
+                for ep in self._season_vectors(parent,related,stop):
+                    if ep.id==wanted:
+                        # Season vector contains real provider data; parent
+                        # title is only taken from explicit metadata or exact row.
+                        if parent.id not in self.commands:
+                            row=next((x for x in related if x.get('series_name') or x.get('parent_name') or x.get('name') or x.get('title')),None)
+                            if row:self.commands[parent.id]=(typ,'',{'name':row.get('series_name') or row.get('parent_name') or row.get('name') or row.get('title')})
+                        return ep
+                if not isinstance(raw,dict):break
+                try:
+                    total=int(raw.get('total_items',0));per=int(raw.get('max_page_items') or len(rows))
+                    if total<=0 or per<=0 or page*per>=total:break
+                except (TypeError,ValueError):break
+                page+=1
+            # Conventional portal response may contain explicit episode commands.
+            raw=request(typ,'get_series_info',series_id=sid)
+            if isinstance(raw,dict) and any(str(raw[k])!=sid for k in ('series_id','movie_id') if raw.get(k) is not None):return None
+            if raw is not None:
+                command=self.commands.get(parent.id,('','',{}))[1]
+                for ep in self._episodes(parent,typ,command,raw,stop):
+                    if ep.id==wanted:return ep
+            return None
+        # Film and parent-series records can use their retained exact provider ID.
+        typ='vod' if kind=='films' or self.series_route=='vod' else 'series'
+        provider_id=record.get('provider_id','')
+        if isinstance(provider_id,str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,120}',provider_id) and entry_id(kind,provider_id)==wanted:
+            result=direct(typ,movie_id=provider_id,**({'series':'1'} if kind=='series' and typ=='vod' else {}))
+            if result:return result
+        # Legacy records contain only the hashed ID and display title. Search
+        # the user's own authorized catalogue by title, then match the ID.
+        name=clean_title(record.get('name'),'')
+        if not name or len(name)>160 or '://' in name or contains_secrets(name,account_secrets(self.account)):return None
+        stripped=re.sub(r'\s*\((?:19|20)\d{2}\)\s*$','',name).strip()
+        for term in dict.fromkeys((stripped,name)):
+            if not term or not active():continue
+            page=1;seen=set()
+            while active():
+                raw=request(typ,'get_ordered_list',p=page,search=term,**({'series':'1'} if kind=='series' and typ=='vod' else {}))
+                rows=_rows(raw) or []
+                result=self._saved_entry_rows(kind,typ,rows,wanted,stop)
+                if result:return result
+                # If search is ignored, never treat an entire catalogue as
+                # a filtered result and leave the user waiting for thousands of pages.
+                if not rows or not any(term.casefold() in clean_title(r.get('name') or r.get('title'),'').casefold() for r in rows if isinstance(r,dict)):break
+                ids=tuple(_id(r,'id','movie_id','series_id') for r in rows if isinstance(r,dict))
+                if ids in seen:break
+                seen.add(ids)
+                try:
+                    total=int(raw.get('total_items',0));per=int(raw.get('max_page_items') or len(rows))
+                    if total<=0 or per<=0 or page*per>=total:break
+                except (AttributeError,TypeError,ValueError):break
+                page+=1
+        return None
+
+    def _episode_rows(self,data,season=''):
+        # Accept provider episode lists and actual season maps, not a series
+        # marker or unrelated catalogue dictionary.
+        if isinstance(data,dict):
+            if 'episodes' in data:
+                yield from self._episode_rows(data['episodes'],season)
+            elif _rows(data) is not None:
+                yield from self._episode_rows(_rows(data),season)
+            elif isinstance(data.get('data'),dict):
+                yield from self._episode_rows(data['data'],season)
+            else:
+                for key,rows in data.items():
+                    if str(key).isdigit() and isinstance(rows,(list,dict)):
+                        yield from self._episode_rows(rows,str(key))
+        elif isinstance(data,list):
+            for value in data:
+                if isinstance(value,dict):
+                    group=_id(value,'season','season_number','season_id') or season
+                    if isinstance(value.get('episodes'),(dict,list)):
+                        yield from self._episode_rows(value['episodes'],group)
+                    else:yield group,value
+                elif isinstance(value,(int,str)) and not isinstance(value,bool) and str(value).isdigit():
+                    yield season,{'episode_num':str(value)}
+
+    def _episodes(self,entry,typ,command,data,stop):
+        output=[];seen=set()
+        for season,ep in self._episode_rows(data):
+            _check(stop)
+            eid=_id(ep,'id','episode_id','file_id');number=_id(ep,'episode_num','episode_number','episode')
+            explicit_season=bool(season)
+            season=season or '1'
+            actual=_command(ep)
+            if not actual and command and number:
+                ep=dict(ep,_series_parameter=number);actual=command
+            if ep.get('_series_parameter') and not actual:actual=command
+            if not (eid or number) or not actual:continue
+            # Existing unique explicit provider IDs retain their old identity.
+            # Number-only episodes need a season qualifier to avoid collisions.
+            if eid:ident=entry_id('episode',entry.series_id,eid)
+            elif explicit_season:ident=entry_id('episode',entry.series_id,season,number)
+            else:ident=entry_id('episode',entry.series_id,number)
+            if ident in seen:continue
+            seen.add(ident);self.commands[ident]=(typ,actual,ep)
+            output.append(Entry(ident,clean_title(ep.get('name') or ep.get('title'),'Epizóda '+(number or eid)),'series','Séria '+season,'stalker:'+ident,next(_poster_urls(ep,self.base),'') or entry.artwork_url,eid or number,entry.series_id))
+        return tuple(output)
+
+    def _season_vectors(self,entry,rows,stop):
+        # OpenXC-style portal series root IDs use <parent>:<season>.
+        # Only exact child vectors referring to the selected parent qualify.
+        match=re.fullmatch(r'([0-9]+)(?::[0-9]+)?',entry.provider_id)
+        if not match:return ()
+        parent=match.group(1);out=[];seen=set()
+        for row in rows:
+            _check(stop)
+            if not isinstance(row,dict):continue
+            ident=_id(row,'id','series_id','movie_id')
+            match=re.fullmatch(r'([0-9]+):([0-9]+)',ident)
+            if match is None or match.group(1)!=parent:continue
+            season=str(int(match.group(2)));vector=row.get('series');command=_command(row)
+            if not isinstance(vector,list) or not command:continue
+            for number in vector:
+                if not isinstance(number,(str,int)) or isinstance(number,bool) or not str(number).isdigit() or int(number)<1:continue
+                number=str(int(number));identity=(season,number)
+                if identity in seen:continue
+                seen.add(identity)
+                eid=entry_id('episode',entry.series_id,season,number)
+                # The provider command is reused verbatim for this season;
+                # the selected episode number is the provider's series parameter.
+                ep=dict(row,_series_parameter=number)
+                self.commands[eid]=('vod',command,ep)
+                out.append((int(season),int(number),Entry(eid,'Epizóda '+number,'series','Séria '+season,'stalker:'+eid,next(_poster_urls(row,self.base),'') or entry.artwork_url,number,entry.series_id)))
+        return tuple(item for _,__,item in sorted(out,key=lambda item:item[:2]))
+
+    def series(self,entry,stop):
+        typ,cmd,row=self.commands[entry.id]
+        inline=row.get('episodes') or row.get('series')
+        if isinstance(inline,(list,dict)) and inline:
+            items=self._episodes(entry,typ,cmd,inline,stop)
+            if items:return items
+        # The verified provider exposes composite parent/season IDs and
+        # episode vectors through its ordinary series catalogue endpoint.
+        # Query this known schema once; never wait for an unsupported detail API.
+        numeric_hierarchy=typ=='series' and entry.provider_id.isdigit() and isinstance(row.get('series'),list) and not cmd
+        if typ=='series' and (re.fullmatch(r'[0-9]+:[0-9]+',entry.provider_id) or numeric_hierarchy):
+            parent=entry.provider_id.split(':',1)[0]
+            try:rows=self._paged('series',stop,movie_id=parent)
+            except UnsupportedEndpoint:rows=[]
+            vectors=self._season_vectors(entry,rows,stop)
+            if vectors:return vectors
+            items=self._episodes(entry,typ,cmd,[r for r in rows if isinstance(r,dict) and _id(r,'episode_id','episode_num','episode_number','file_id')],stop)
+            if items:return items
+        try:data=self._api(typ,'get_series_info',stop,series_id=entry.provider_id)
+        except UnsupportedEndpoint:data=None
+        items=self._episodes(entry,typ,cmd,data,stop)
+        if items:return items
+        # Standard numeric series IDs may use the same parent hierarchy.
+        # Try only the selected ID, with no synthetic identities or account probes.
+        if typ=='series' and entry.provider_id.isdigit() and not numeric_hierarchy:
+            try:rows=self._paged('series',stop,movie_id=entry.provider_id)
+            except UnsupportedEndpoint:return ()
+            vectors=self._season_vectors(entry,rows,stop)
+            return vectors or self._episodes(entry,typ,cmd,[r for r in rows if isinstance(r,dict) and _id(r,'episode_id','episode_num','episode_number','file_id')],stop)
+        return ()
+    def resolve(self,entry,stop):
+        try:typ,cmd,row=self.commands[entry.id]
+        except KeyError:raise ProviderError('Server neposkytol prehrávací odkaz ani formát súboru.') from None
+        if not cmd:raise ProviderError('Server neposkytol prehrávací odkaz ani formát súboru.')
+        params={'cmd':cmd}
+        if row.get('_series_parameter'):params['series']=str(row['_series_parameter'])
+        doc=self._api(typ,'create_link',stop,**params)
+        address=_playable(doc)
+        if not address:raise ProviderError('Server neposkytol prehrávací odkaz ani formát súboru.')
+        # Provider-generated signed playback URL may target a CDN. Never
+        # attach the account cookie/Bearer to the CDN or rewrite the URL.
+        # An exact authenticated create_link URL may itself include a provider
+        # issued device identifier; that is the server-selected playable URL,
+        # not a credential copied by the client onto a different destination.
+        if _origin(address)!=_origin(self.account.address) and contains_secrets(address,(self._token,)):
+            raise ProviderError('Stalker: server presmeroval prihlásenie na inú adresu.')
+        return address
+    def guide(self,entry,stop):
+        if entry.kind!='live' or not entry.provider_id:return ()
+        now=int(time.time());result=()
+        for action,args in [('get_short_epg',{'ch_id':entry.provider_id,'size':8}),('get_epg_info',{'ch_id':entry.provider_id,'period':5})]:
+            try:doc=self._api('itv',action,stop,**args)
+            except UnsupportedEndpoint:continue
+            except ProviderError:return result
+            if isinstance(doc,dict) and isinstance(doc.get('data'),dict):doc=doc['data']
+            if isinstance(doc,dict) and entry.provider_id in doc:doc=doc[entry.provider_id]
+            rows=_rows(doc)
+            if rows is None:rows=doc if isinstance(doc,list) else None
+            if rows is None:continue
+            # Reject rows explicitly identified as another channel.
+            rows=[r for r in rows if isinstance(r,dict) and all(str(r[k])==entry.provider_id for k in ('ch_id','channel_id') if r.get(k) is not None)]
+            payload={'data':[dict(r,start_timestamp=r.get('start_timestamp') or r.get('start_ts'),stop_timestamp=r.get('stop_timestamp') or r.get('end_timestamp') or r.get('stop_ts'),start=r.get('start') or r.get('time') or r.get('start_time'),end=r.get('end') or r.get('time_to') or r.get('stop') or r.get('end_time')) for r in rows],'timezone':self._profile.get('timezone')}
+            batch=_nonexpired(_provider_events(payload,stop),now)
+            if any(e.start<=now<e.stop for e in batch):return batch
+            if not result:result=batch
+        if self.account.xmltv and self._metadata and entry.epg_id:
+            data=self._metadata.guide((self.account.xmltv,),{e.epg_id for e in self.cache.get('live',()) if e.epg_id}|{entry.epg_id},entry.epg_id,stop)
+            if any(e.start<=now<e.stop for e in data):return data
+            return result or data
+        return result
+    def poster_candidates(self,entry):
+        if entry.kind=='live':return ()
+        rows=[self.commands.get(entry.id,('','',{}))[2]]
+        if entry.id.startswith('episode:'):
+            rows.append(self.commands.get(entry_id('series',entry.series_id),('','',{}))[2])
+        return tuple(dict.fromkeys(uri for row in rows for uri in _poster_urls(row,self.base)))
+    def series_title(self,entry):
+        if not entry.id.startswith('episode:') or not entry.series_id:return ''
+        row=self.commands.get(entry_id('series',entry.series_id),('','',{}))[2]
+        return clean_title(row.get('name') or row.get('title'),'')
+    def poster_identity(self,entry):
+        # Episodes use the verified parent series title, never generic episode
+        # labels. No provider URLs, account names or device fields are looked up.
+        key=entry_id('series',entry.series_id) if entry.id.startswith('episode:') else entry.id
+        return _poster_title_year(self.commands.get(key,('','',{}))[2])
+    def artwork_candidates(self,entry,stop):
+        if self.account.xmltv and self._metadata and entry.epg_id:
+            return self._metadata.iter_icons((self.account.xmltv,),{e.epg_id for e in self.cache.get('live',()) if e.epg_id}|{entry.epg_id},entry.epg_id,stop)
+        return ()
+    def artwork(self,entry,stop):return tuple(self.artwork_candidates(entry,stop))
+    def fetch_art(self,address,limit,stop):
+        if _origin(address)!=_origin(self.account.address):raise ProviderError('Stalker: server presmeroval prihlásenie na inú adresu.')
+        with self._lock:
+            self._session(stop);headers=self._headers(self._token)
+        return self.fetch(address,stop,headers=headers,limit=limit)
