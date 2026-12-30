@@ -1,0 +1,246 @@
+"""SAT-style playback browser: native current-service PiG, exact list and guide.
+No tune, preflight or second stream while moving through the catalogue.
+"""
+from .portal_locale import tr as _portal_tr,key_hint,count_text,notice_text
+from datetime import datetime
+from html import escape
+from pathlib import Path
+from time import monotonic,time
+from threading import Event,Thread
+from queue import Queue,Empty
+from Components.ActionMap import ActionMap
+from Components.Label import Label
+from Screens.Screen import Screen
+from enigma import eTimer,getDesktop,gFont,RT_HALIGN_LEFT,RT_VALIGN_CENTER
+from Components.MultiContent import MultiContentEntryText
+from .engine import Worker,Reply
+from .layout import PortalList
+from .model import GuideEntry
+from .infobar.infobar import clock_fields
+ROWS=6
+LIST_ROWS=14
+
+def browse_skin(width,height,mode='live'):
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f)
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    root=Path(__file__).parent/'ui';suffix='fhd' if width>=1600 else 'hd'
+    out=['<screen name="WarderPlayerBrowse" position="center,center" size="%d,%d" flags="wfNoBorder" backgroundColor="#ff000000" transparent="1" zPosition="20">'%(n(1920),n(1080))]
+    def box(x,y,w,h,color='#0b0c0e',z=1):
+        out.append('<eLabel %s backgroundColor="%s" zPosition="%d" />'%(g(x,y,w,h),color,z))
+    def label(k,x,y,w,h,font,color='#eeeeee',align='left',wrap=False,z=3):
+        out.append('<widget name="%s" %s font="Regular;%d" foregroundColor="%s" halign="%s" valign="%s" transparent="1" zPosition="%d"%s />'%(k,g(x,y,w,h),n(font),color,align,'top' if wrap else 'center',z,'' if wrap else ' noWrap="1"'))
+    # Opaque panels everywhere except the one actual decoder window.
+    box(0,0,1920,108,'#08090b');box(0,108,1167,972);box(1841,108,79,972);box(1167,487,674,593)
+    box(0,945,1920,135,'#08090b')
+    box(62,76,1796,2,'#b89b56',2);box(1132,94,2,845,'#8b7853',2);box(62,944,1796,2,'#b89b56',2)
+    label('heading',64,16,825,51,34);label('count',890,16,215,51,24,'#d8c394','right')
+    label('clock',1190,16,656,51,29,'#c7deef','right')
+    rh=n(60)
+    geom='position="%d,%d" size="%d,%d"'%(n(64),n(96),n(1054),LIST_ROWS*rh)
+    sel=escape(str(root/('player-list-selected-'+suffix+'.png')),quote=True)
+    out.append('<widget name="menu" %s scrollbarMode="showOnDemand" scrollbarWidth="%d" scrollbarRadius="%d" scrollbarForegroundColor="#b89b56" scrollbarBackgroundColor="#211d16" scrollbarBorderColor="#574a30" scrollbarBorderWidth="1" transparent="1" backgroundColor="#0b0c0e" backgroundColorSelected="#0b0c0e" foregroundColor="#eeeeee" foregroundColorSelected="#ffffff" selectionPixmap="%s" zPosition="3" />'%(geom,max(6,n(12)),max(3,n(6)),sel))
+    # Frame the actual 16:9 picture without putting an opaque box over it.
+    box(1163,105,4,383,'#b89b56',2);box(1841,105,4,383,'#b89b56',2)
+    box(1163,104,682,3,'#b89b56',2);box(1163,487,682,3,'#b89b56',2)
+    out.append('<widget name="preview" %s backgroundColor="#ff000000" zPosition="3" />'%g(1167,108,674,379))
+    label('preview_fallback',1175,112,658,370,28,'#b8c2ca','center')
+    label('playing',1167,83,674,24,19,'#9cc8ea')
+    label('station',1167,499,674,43,31,'#d8c394')
+    label('description',1167,548,674,165,25,'#ededed',wrap=True)
+    box(1167,714,674,1,'#b89b56',2)
+    label('epg_status',1167,720,520,34,22,'#d8c394')
+    label('epg_page',1670,720,171,34,21,'#d8c394','right')
+    for i in range(ROWS):
+        y=756+i*30
+        label('time%d'%i,1167,y,111,30,22,'#9ec5e5')
+        label('title%d'%i,1282,y,460,30,22,'#eeeeee')
+        label('duration%d'%i,1744,y,97,30,21,'#b9ccd8','right')
+    label('details',64,952,1790,35,23,'#9ac4ec','center')
+    box(62,991,1796,1,'#927d4f',2)
+    label('keys',64,994,1790,29,21,'#d8c394','center')
+    for i,(name,colour) in enumerate((('red','#ed6669'),('green','#6dd593'),('yellow','#e6c45f'),('blue','#65b6ed'))):
+        x=64+i*451
+        if mode=='live' or name in ('red','green'):
+            label('footer_'+name,x,1026,421,36,23,colour,'center')
+            box(x,1065,421,2,colour,2)
+    return ''.join(out)+'</screen>',rh,f
+
+class StationList(PortalList):
+    """Single compact row, picon · station · current programme."""
+    def __init__(self,height,scale):
+        super().__init__(height,scale)
+        self.l.setFont(0,gFont('Regular',max(8,int(scale*32))))
+        self.l.setFont(1,gFont('Regular',max(7,int(scale*29))))
+        self.l.setFont(2,gFont('Regular',max(7,int(scale*20))))
+    def page_move(self,delta):
+        index=self.getSelectedIndex()
+        if type(index) is not int:return
+        target=max(0,min(len(self._rows)-1,index+LIST_ROWS*(1 if delta>0 else -1)))
+        move=getattr(self,'moveToIndex',None) or getattr(self,'move',None)
+        if self._rows and callable(move):move(target)
+    def build_row(self,row):
+        scale=self.base_scale;px=lambda x:round(x*scale);py=lambda y:round(y*self.row_h/60)
+        flags=RT_HALIGN_LEFT|RT_VALIGN_CENTER;out=[row]
+        logo=self._radio_logo(row)
+        if logo is None:
+            country=dict(row.details).get('Krajina','')
+            logo=self._country_flag(country,row.country_code) if country or row.country_code else None
+        if logo is not None:
+            try:
+                from Components.MultiContent import MultiContentEntryPixmapAlphaBlend
+                from enigma import BT_SCALE,BT_KEEP_ASPECT_RATIO
+                out.append(MultiContentEntryPixmapAlphaBlend(pos=(px(5),py(3)),size=(px(91),py(54)),png=logo,flags=BT_SCALE|BT_KEEP_ASPECT_RATIO))
+            except (ImportError,RuntimeError,TypeError,AttributeError):logo=None
+        if logo is None:
+            out.append(MultiContentEntryText(pos=(px(6),py(3)),size=(px(90),py(54)),font=2,flags=flags,text=row.badge,color=0x9ac4ec,color_sel=0x9ac4ec))
+        # Fixed distinct columns keep the selected text and scrollbar clear.
+        out.append(MultiContentEntryText(pos=(px(108),py(3)),size=(px(400),py(54)),font=0,flags=flags,text=row.title,color=0xeed089,color_sel=0xa4d9ff))
+        programme=self._programmes.get(row.id,'') or (row.subtitle if row.badge=='CAM' else '')
+        out.append(MultiContentEntryText(pos=(px(520),py(3)),size=(px(508),py(54)),font=1,flags=flags,text=programme,color=0xd4a39a,color_sel=0xe0efff))
+        return out
+
+class PlayerBrowse(Screen):
+    def __init__(self,session,selection,mode='live',preview_video=True,source_address=''):
+        d=getDesktop(0).size();self.skin,rh,f=browse_skin(d.width(),d.height(),mode)
+        Screen.__init__(self,session);self.selection=selection;self.rows=selection.rows;self.worker=Worker();self.closing=False;self.mode=mode
+        self.current_id=None;self.request=None;self.due=0;self.events=();self.epg_offset=0;self.ready=False
+        self.guide_cache={};self.programmes={};self.logos={i.id:i.artwork for i in self.rows if i.artwork}
+        self.viewport=None;self.viewport_due=0.;self.guide_scan_thread=None;self.logo_scan_thread=None
+        self.guide_scan_stop=Event();self.logo_scan_stop=Event();self.results=Queue();self.clock_second=None
+        self['menu']=StationList(rh,f)
+        for k in ('heading','count','clock','playing','preview_fallback','station','description','epg_status','epg_page','details','keys')+tuple(a+str(i) for i in range(ROWS) for a in ('time','title','duration')):self[k]=Label('')
+        self.native_preview=False
+        if preview_video:
+            try:
+                from Components.VideoWindow import VideoWindow
+                self['preview']=VideoWindow(decoder=0,fb_width=d.width(),fb_height=d.height());self.native_preview=True
+            except (ImportError,RuntimeError,AttributeError,TypeError):self['preview']=Label('')
+        else:self['preview']=Label('')
+        self['preview'].hide()
+        for key,text in (('red','Späť'),('green','Prehrať'),('yellow','EPG predchádzajúce'),('blue','EPG nasledujúce')):
+            if mode=='live' or key in ('red','green'):self['footer_'+key]=Label(text)
+        playing=next((x.title for x in self.rows if x.id==selection.selected_id),'')
+        self['playing'].setText(_portal_tr('Prehráva')+': '+playing)
+        self['preview_fallback'].setText(_portal_tr('Prebieha prehrávanie') if not self.native_preview else '')
+        self['heading'].setText(selection.heading)
+        self['count'].setText(count_text(str(len(self.rows))+(' staníc' if mode=='live' else ' položiek')))
+        self['details'].setText(_portal_tr('Zdroj prehrávania')+': '+source_address if source_address else '')
+        self['keys'].setText(key_hint('↑ ↓ Zoznam    CH+/− Strana    ← → EPG    OK Prehrať    EXIT Späť') if mode=='live' else key_hint('↑ ↓ Zoznam    CH+/− Strana    OK Prehrať    EXIT Späť'))
+        self['menu'].set_rows(self.rows);self['menu'].radio_logos(self.logos);self['menu'].onSelectionChanged.append(self.highlight)
+        self['actions']=ActionMap(['OkCancelActions','DirectionActions','NavigationActions','ColorActions'],{'ok':self.choose,'cancel':self.close,'red':self.close,'green':self.choose,'yellow':lambda:self.epg_step(-1),'blue':lambda:self.epg_step(1),'up':self['menu'].up,'down':self['menu'].down,'left':lambda:self.epg_step(-1),'right':lambda:self.epg_step(1),'pageUp':lambda:self['menu'].page_move(-1),'pageDown':lambda:self['menu'].page_move(1),'chplus':lambda:self['menu'].page_move(-1),'chminus':lambda:self['menu'].page_move(1)},-5)
+        self.timer=eTimer();self.timer.callback.append(self.poll);self.onLayoutFinish.append(self.opened);self.onClose.append(self.teardown)
+    def opened(self):
+        index=next(i for i,row in enumerate(self.rows) if row.id==self.selection.selected_id)
+        move=getattr(self['menu'],'moveToIndex',None) or getattr(self['menu'],'move',None)
+        if callable(move):move(index)
+        if self.native_preview:
+            try:
+                widget=self['preview'];instance=getattr(widget,'instance',None)
+                setup=getattr(widget,'postWidgetCreate',None)
+                if instance is not None and callable(setup):setup(instance)
+                widget.show();self['preview_fallback'].hide()
+            except (RuntimeError,AttributeError,TypeError):self['preview_fallback'].setText(_portal_tr('Prebieha prehrávanie'));self['preview_fallback'].show()
+        self.ready=True;self.highlight();self.timer.start(100,False)
+    def selected(self):
+        i=self['menu'].getSelectedIndex();return self.rows[i] if isinstance(i,int) and 0<=i<len(self.rows) else None
+    def highlight(self):
+        if not self.ready or self.closing:return
+        row=self.selected()
+        if row is None or row.id==self.current_id:return
+        self.worker.cancel();self.request=None;self.current_id=row.id;self.events=();self.epg_offset=0;self['station'].setText(row.title)
+        idx=self['menu'].getSelectedIndex();page=idx//LIST_ROWS
+        if page!=self.viewport:
+            self.viewport=page;self.viewport_due=monotonic()+.2
+            self.guide_scan_stop.set();self.logo_scan_stop.set()
+        if self.mode!='live' or row.badge!='TV':
+            self.due=0;self.draw('');self['description'].setText(row.subtitle or '');return
+        if row.id in self.guide_cache:
+            self.events=self.guide_cache[row.id];self.due=0;self.draw('' if self.events else 'EPG nie je dostupné')
+        else:
+            self.guide_scan_stop.set() # Selected-station EPG takes priority over background rows.
+            self.draw('Načítavam program…');self.due=monotonic()+.15
+    def _visible_rows(self):
+        if self.viewport is None:return ()
+        i=self.viewport*LIST_ROWS
+        return self.rows[max(0,i-3):i+LIST_ROWS+3]
+    def _start_scan(self,art=False):
+        if self.closing:return
+        name='logo' if art else 'guide'
+        old=getattr(self,name+'_scan_thread')
+        if old is not None and old.is_alive():return
+        if art and not callable(self.selection.artwork):return
+        if not art and (self.mode!='live' or self.request is not None or self.due):return
+        rows=self._visible_rows();known=self.logos if art else self.guide_cache
+        todo=tuple(r for r in rows if r.id not in known and (art or r.badge=='TV'))
+        if not todo:return
+        stop=Event();setattr(self,name+'_scan_stop',stop)
+        fn=self.selection.artwork if art else self.selection.guide
+        def run():
+            for row in todo:
+                if stop.is_set():break
+                try:value=fn(row.id,stop)
+                except Exception:value='' if art else ()
+                if not stop.is_set():self.results.put((name,row.id,value))
+        t=Thread(target=run,daemon=True,name='warder-browse-'+name);setattr(self,name+'_scan_thread',t);t.start()
+    def _merge_guide(self,key,events):
+        now=int(time())
+        values=tuple(x for x in events if isinstance(x,GuideEntry) and x.stop>now)
+        self.guide_cache[key]=values
+        current=next((x for x in values if x.start<=now<x.stop),None)
+        self.programmes[key]=current.title if current else ''
+        self['menu'].programmes(self.programmes)
+        return values
+    def poll(self):
+        if self.closing:return
+        now=datetime.now()
+        if now.second!=self.clock_second:
+            self.clock_second=now.second;hh,day,date=clock_fields(now);self['clock'].setText(day+'  '+date+'  '+hh)
+        if self.due and monotonic()>=self.due:
+            self.due=0;key=self.current_id;guide=self.selection.guide
+            self.request=self.worker.submit(lambda gen,stop:Reply(gen,'guide',(key,guide(key,stop))))
+        reply=self.worker.poll()
+        if reply is not None and reply.gen==self.request:
+            self.request=None
+            if reply.error:self.draw('EPG nie je dostupné')
+            else:
+                key,events=reply.page;values=self._merge_guide(key,events)
+                if key==self.current_id:self.events=values;self.epg_offset=0;self.draw('' if values else 'EPG nie je dostupné')
+        for _ in range(40):
+            try:name,key,value=self.results.get_nowait()
+            except Empty:break
+            if name=='logo':
+                if key not in self.logos:
+                    self.logos[key]=value or ''
+                    if value:self['menu'].radio_logos({key:value})
+            else:
+                if key in self.guide_cache:continue
+                values=self._merge_guide(key,value)
+                if key==self.current_id and not self.request:
+                    self.events=values;self.epg_offset=0;self.draw('' if values else 'EPG nie je dostupné')
+        if self.viewport_due and monotonic()>=self.viewport_due:
+            self._start_scan(art=True);self._start_scan()
+    def draw(self,status=''):
+        self['epg_status'].setText(notice_text(status));now=int(time());pages=max(1,(len(self.events)+ROWS-1)//ROWS)
+        self['epg_page'].setText('%d / %d'%(self.epg_offset//ROWS+1,pages) if self.events else '')
+        current=next((x for x in self.events if x.start<=now<x.stop),None)
+        focus=current or (self.events[0] if self.events else None)
+        self['description'].setText(focus.description if focus and focus.description else '')
+        for i in range(ROWS):
+            at=self.epg_offset+i;event=self.events[at] if at<len(self.events) else None
+            self['time%d'%i].setText(datetime.fromtimestamp(event.start).strftime('%H:%M') if event else '')
+            self['title%d'%i].setText(event.title if event else '')
+            mins=('+'+str(max(0,(event.stop-now)//60)) if event.start<=now<event.stop else str((event.stop-event.start)//60))+' min' if event else ''
+            self['duration%d'%i].setText(mins)
+    def epg_step(self,delta):
+        if not self.events:return
+        self.epg_offset=max(0,min(((len(self.events)-1)//ROWS)*ROWS,self.epg_offset+ROWS*delta));self.draw()
+    def choose(self):
+        row=self.selected()
+        if row is not None and row.enabled:self.close(row.id)
+    def close(self,*args):
+        # Remove PiG before returning to the existing full-screen playback.
+        self['preview'].hide()
+        return Screen.close(self,*args)
+    def teardown(self):
+        self.closing=True;self.timer.stop();self.worker.stop();self.guide_scan_stop.set();self.logo_scan_stop.set()
+        self['preview'].hide()

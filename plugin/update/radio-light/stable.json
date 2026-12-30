@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "product": "RadioLight",
+  "channel": "stable",
+  "release": {
+    "version": "1.0.0",
+    "tag": "radio-light-v1.0.0",
+    "url": "https://github.com/Evolution-by-Warder/Media-Portal-Warder-Evolution/releases/download/radio-light-v1.0.0/enigma2-plugin-extensions-warder-radio-light_1.0.0_all.ipk",
+    "sha256": "a818756a7a65f585d28fbdbb3c8966fc2b6e86dd75908f407551cb4c8d26ac56",
+    "bytes": 5281316,
+    "release_url": "https://github.com/Evolution-by-Warder/Media-Portal-Warder-Evolution/releases/tag/radio-light-v1.0.0",
+    "notes": "Standalone Warder Radio Light for receivers with limited flash storage. Radio, favourites, history and the YouTube song shortcut remain available. No full Media Portal installation; do not install both together.",
+    "notes_i18n": {
+      "sk": "Samostatné Warder Radio Light pre prijímače s menšou flash pamäťou. Rádio, obľúbené položky, história a prehrávanie skladieb cez YouTube zostávajú zachované. Bez inštalácie celého Media Portalu; neinštalujte oba naraz.",
+      "en": "Standalone Warder Radio Light for receivers with limited flash storage. Radio, favourites, history and the YouTube song shortcut remain available. No full Media Portal installation; do not install both together.",
+      "de": "Eigenständiges Warder Radio Light für Receiver mit begrenztem Flash-Speicher. Radio, Favoriten, Verlauf und der YouTube-Song-Direktzugriff bleiben erhalten. Keine vollständige Media-Portal-Installation; nicht beide gleichzeitig installieren.",
+      "ru": "Самостоятельный Warder Radio Light для ресиверов с небольшим объёмом флеш-памяти. Радио, избранное, история и прямой переход к песне на YouTube сохранены. Полный Media Portal не требуется; не устанавливайте оба одновременно.",
+      "al": "Warder Radio Light i pavarur për marrës me memorie flash të kufizuar. Radioja, të preferuarat, historiku dhe kërkimi i këngës në YouTube mbeten. Nuk kërkohet Media Portal i plotë; mos instaloni të dyja bashkë.",
+      "cs": "Samostatné Warder Radio Light pro přijímače s menší flash pamětí. Rádio, oblíbené položky, historie a zkratka ke skladbě na YouTube zůstávají zachovány. Bez instalace celého Media Portalu; neinstalujte oba současně.",
+      "el": "Αυτόνομο Warder Radio Light για δέκτες με περιορισμένη μνήμη flash. Διατηρούνται το ραδιόφωνο, τα αγαπημένα, το ιστορικό και η συντόμευση τραγουδιού στο YouTube. Δεν απαιτείται ολόκληρο το Media Portal· μην εγκαθιστάτε και τα δύο μαζί.",
+      "es": "Warder Radio Light independiente para receptores con memoria flash limitada. Conserva la radio, los favoritos, el historial y el acceso directo a la canción en YouTube. No requiere instalar todo Media Portal; no instale ambos a la vez.",
+      "et": "Eraldiseisev Warder Radio Light piiratud välkmäluga vastuvõtjatele. Raadio, lemmikud, ajalugu ja YouTube'i laulukiirtee jäävad alles. Täielikku Media Portalit pole vaja; ärge paigaldage mõlemat korraga.",
+      "fa": "نسخهٔ مستقل Warder Radio Light برای گیرنده‌های دارای حافظهٔ فلش محدود. رادیو، علاقه‌مندی‌ها، تاریخچه و میانبر آهنگ در YouTube حفظ شده‌اند. نصب کامل Media Portal لازم نیست؛ هر دو را هم‌زمان نصب نکنید.",
+      "fr": "Warder Radio Light autonome pour les récepteurs à mémoire flash limitée. La radio, les favoris, l’historique et le raccourci vers le titre sur YouTube sont conservés. Pas d’installation complète de Media Portal ; ne pas installer les deux ensemble.",
+      "hu": "Önálló Warder Radio Light kevés flash memóriával rendelkező vevőkhöz. Megmarad a rádió, a kedvencek, az előzmények és a YouTube-dal gyorskeresése. A teljes Media Portal telepítése nem szükséges; a kettőt ne telepítse egyszerre.",
+      "it": "Warder Radio Light autonomo per ricevitori con memoria flash limitata. Restano disponibili radio, preferiti, cronologia e il collegamento al brano su YouTube. Non serve installare tutto Media Portal; non installarli insieme.",
+      "lt": "Atskiras Warder Radio Light imtuvams su ribota „flash“ atmintimi. Išlieka radijas, mėgstamiausi, istorija ir nuoroda į dainą „YouTube“. Viso Media Portal diegti nereikia; nediekite abiejų kartu.",
+      "nl": "Zelfstandige Warder Radio Light voor ontvangers met beperkt flashgeheugen. Radio, favorieten, geschiedenis en de YouTube-nummerkoppeling blijven behouden. Geen volledige Media Portal-installatie; installeer beide niet tegelijk.",
+      "pl": "Samodzielny Warder Radio Light dla odbiorników z ograniczoną pamięcią flash. Radio, ulubione, historia i skrót do utworu w YouTube pozostają dostępne. Nie trzeba instalować całego Media Portal; nie instaluj obu jednocześnie.",
+      "pt": "Warder Radio Light autónomo para recetores com memória flash limitada. Mantém rádio, favoritos, histórico e atalho para a música no YouTube. Não requer instalar todo o Media Portal; não instale os dois em simultâneo.",
+      "ro": "Warder Radio Light independent pentru receptoare cu memorie flash limitată. Păstrează radioul, favoritele, istoricul și scurtătura către melodie pe YouTube. Nu necesită instalarea întregului Media Portal; nu instalați ambele simultan.",
+      "tr": "Sınırlı flash belleğe sahip alıcılar için bağımsız Warder Radio Light. Radyo, favoriler, geçmiş ve YouTube şarkı kısayolu korunur. Tam Media Portal kurulumu gerekmez; ikisini birlikte kurmayın.",
+      "zh": "为闪存空间有限的接收机提供独立的 Warder Radio Light。保留电台、收藏、历史记录和 YouTube 歌曲快捷功能。无需安装完整的 Media Portal；请勿同时安装两者。"
+    },
+    "warder_signature": {
+      "manifest_b64": "eyJiYWxpayI6ImVuaWdtYTItcGx1Z2luLWV4dGVuc2lvbnMtd2FyZGVyLXJhZGlvLWxpZ2h0IiwiY29tbWl0IjoiNTZmMGYzMWZhNjY1ZTRkNTJlZmM4NjA4MDliMmQ4ZGUyN2QxNGM2YSIsImthbmFsIjoic3RhYmxlIiwicHJvamVrdCI6IkV2b2x1dGlvbi1ieS1XYXJkZXIvTWVkaWEtUG9ydGFsLVdhcmRlci1Fdm9sdXRpb24iLCJzY2hlbWEiOjEsInNoYTI1NiI6ImE4MTg3NTZhN2E2NWY1ODVkMjhmYmRiYjNjODk2NmZjMmI2ZTg2ZGQ3NTkwOGY0MDc1NTFjYjRjOGQyNmFjNTYiLCJ2ZXJ6aWEiOiIxLjAuMCIsInZlcnppYV9iYWxpa2EiOiIxLjAuMC0xIn0K",
+      "podpis_b64": "Pr0GO+BtYcdpG6wv2vpJCA9SZxdTXQdhWI3aKl6kVmaOl/XnonJfCLIfDjgzMyuFuvQ6fgXYxeiNCasdJknyBQ=="
+    }
+  }
+}

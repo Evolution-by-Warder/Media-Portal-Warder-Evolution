@@ -1,0 +1,67 @@
+"""Actual public search/channel continuations only; no fabricated discovery or denial retries."""
+from dataclasses import dataclass,field
+from urllib.request import Request
+from urllib.error import HTTPError
+from urllib.parse import urlencode,urlsplit
+import json
+from .vendor import home_feed as h
+@dataclass(frozen=True)
+class VideoPage:
+    rows:tuple
+    cursor:str=field(default='',repr=False)
+    category:object=None
+    total:object=None
+
+def _read(opener,request,stop):
+    if stop.is_set():raise ValueError('Cancelled')
+    r=opener(request,timeout=8)
+    try:
+        final=urlsplit(r.geturl() if hasattr(r,'geturl') else request.full_url)
+        if final.scheme!='https' or final.hostname not in ('www.youtube.com','youtube.com'):raise ValueError('Invalid public origin')
+        raw=r.read(h.PUBLIC_MAX_HTML+1)
+    finally:r.close()
+    if stop.is_set() or len(raw)>h.PUBLIC_MAX_HTML:raise ValueError('Invalid public page')
+    return raw
+
+def first(url,endpoint,opener,stop,category=None,stage=-1):
+    raw=_read(opener,Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'text/html'}),stop);html=raw.decode('utf-8','replace')
+    rows,token=h._public_results(h._initial_data(html));cursor=h._pack_continuation(token,h._web_config(html),endpoint,category or '0',stage)
+    if category is not None and not cursor:cursor=h._discovery_cursor(category,stage+1)
+    return VideoPage(tuple(rows),cursor,category=category)
+
+def category_first(category,opener,stop):
+    if category not in h.PUBLIC_QUERIES:raise ValueError('Invalid category')
+    if category=='0':
+        try:return first(h.PUBLIC_HOME_URL,'browse',opener,stop,category,-1)
+        except h.SearchError as exc:
+            # An empty anonymous Home is normal; HTTP/auth failures propagate.
+            if str(exc) not in ('Public YouTube page did not return usable videos.','Public YouTube home list is unavailable.'):raise
+    return first(h.PUBLIC_SEARCH_URL+urlencode({'search_query':h.PUBLIC_QUERIES[category]}),'search',opener,stop,category,0)
+
+def more(cursor,opener,stop,category=None):
+    raw_info=json.loads(cursor)
+    if raw_info.get('kind')=='public_discovery':
+        stage=raw_info.get('stage')
+        if category not in h.PUBLIC_QUERIES or category!=raw_info.get('category') or type(stage) is not int or not 0<=stage<h.DISCOVERY_STAGE_LIMIT:raise ValueError('Invalid discovery page')
+        query=(h.PUBLIC_QUERIES[category]+' '+h.PUBLIC_DISCOVERY_TERMS[stage]).strip()
+        return first(h.PUBLIC_SEARCH_URL+urlencode({'search_query':query}),'search',opener,stop,category,stage)
+    info=h._unpack_continuation(cursor);base=h.BROWSE_CONTINUATION_URL if info['endpoint']=='browse' else h.CONTINUATION_URL
+    payload={'context':{'client':{'clientName':'WEB','clientVersion':info['version']}},'continuation':info['continuation']};headers={'Content-Type':'application/json','Accept':'application/json','Origin':'https://www.youtube.com','User-Agent':'Mozilla/5.0'}
+    if info['visitor']:headers['X-Goog-Visitor-Id']=info['visitor']
+    try:raw=_read(opener,Request(base+urlencode({'prettyPrint':'false','key':info['key']}),data=json.dumps(payload).encode(),headers=headers),stop)
+    except HTTPError as exc:
+        if exc.code!=400 or category is None or category!=info['category']:raise
+        discovery=h._discovery_cursor(category,info['stage']+1)
+        if not discovery:raise
+        return more(discovery,opener,stop,category)
+    data=json.loads(raw)
+    if not isinstance(data,dict) or data.get('error'):raise ValueError('YouTube continuation error')
+    try:rows,token=h._public_results(data)
+    except h.SearchError as exc:
+        if str(exc)!='Public YouTube page did not return usable videos.' or category is None or category!=info['category']:raise
+        discovery=h._discovery_cursor(category,info['stage']+1)
+        if not discovery:return VideoPage((),category=category)
+        return more(discovery,opener,stop,category)
+    nxt=h._pack_continuation(token,info,info['endpoint'],info['category'],info['stage']) if token!=info['continuation'] else ''
+    if category is not None and category==info['category'] and not nxt:nxt=h._discovery_cursor(category,info['stage']+1)
+    return VideoPage(tuple(rows),nxt,category=category)

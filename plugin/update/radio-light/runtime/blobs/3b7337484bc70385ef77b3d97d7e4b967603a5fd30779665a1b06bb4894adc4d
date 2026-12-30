@@ -1,0 +1,111 @@
+"""Bounded authentic artwork for selected media, no arbitrary local path or URL in UI."""
+from pathlib import Path
+from hashlib import sha256
+from urllib.parse import urlsplit,unquote,parse_qsl
+import os,stat,struct,zlib,re
+from .worldtv_vendor.preview_hls import checked_url,PublicFetch
+from .radio_parity.runtime.cache import write_atomic,prune
+LIMIT=1024*1024
+
+def format_of(raw):
+    if not isinstance(raw,bytes) or not 24<=len(raw)<=LIMIT:raise ValueError('Invalid artwork size')
+    if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        i=8;count=0;dimensions=None;end=False
+        while i+12<=len(raw) and count<1024:
+            n=int.from_bytes(raw[i:i+4],'big');k=raw[i+4:i+8];j=i+12+n
+            if j>len(raw) or zlib.crc32(raw[i+4:i+8+n])!=int.from_bytes(raw[i+8+n:j],'big'):raise ValueError('Invalid PNG artwork')
+            if i==8:
+                if k!=b'IHDR' or n!=13:raise ValueError('Invalid PNG artwork')
+                dimensions=struct.unpack('>II',raw[i+8:i+16])
+            if k==b'IEND':end=n==0 and j==len(raw);break
+            i=j;count+=1
+        if not end or dimensions is None:raise ValueError('Invalid PNG artwork')
+        fmt='png';w,h=dimensions
+    elif raw.startswith(b'\xff\xd8') and raw.endswith(b'\xff\xd9'):
+        i=2;dims=None
+        while i<min(len(raw)-8,65536):
+            if raw[i]!=255:break
+            marker=raw[i+1];i+=2
+            if marker==255:i-=1;continue
+            if marker in (0,0xDA,0xD9) or i+2>len(raw):break
+            n=int.from_bytes(raw[i:i+2],'big')
+            if n<2 or i+n>len(raw):break
+            if marker in (0xC0,0xC1,0xC2) and n>=8:dims=(int.from_bytes(raw[i+5:i+7],'big'),int.from_bytes(raw[i+3:i+5],'big'));break
+            i+=n
+        if dims is None:raise ValueError('Invalid JPEG artwork')
+        fmt='jpg';w,h=dims
+    else:raise ValueError('Only PNG/JPEG artwork supported')
+    if not 16<=w<=2048 or not 16<=h<=2048 or w*h>4*1024*1024:raise ValueError('Artwork dimensions out of bounds')
+    return fmt
+
+def cache_root(directory=None):
+    p=Path(directory) if directory is not None else Path(os.path.realpath('/tmp'))/'warder-media-artwork'
+    p.mkdir(mode=0o700,exist_ok=True);st=p.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o700:raise ValueError('Unsafe artwork cache')
+    return p
+
+def save_art(raw,key,directory=None):
+    fmt=format_of(raw);root=cache_root(directory);target=root/(sha256(key.encode()).hexdigest()+'.'+fmt)
+    if target.is_symlink():return ''
+    if not target.is_file():write_atomic(str(target),raw)
+    else:
+        with target.open('rb') as f:previous=f.read(LIMIT+1)
+        if previous!=raw:write_atomic(str(target),raw)
+    prune(str(root),r'[a-f0-9]{64}\.(?:jpg|png)',80,24*1024*1024,keep=(str(target),))
+    return str(target)
+
+def local_art(path,stop,directory=None):
+    if stop.is_set():return ''
+    try:
+        p=Path(path);fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):return ''
+            raw=f.read(LIMIT+1)
+        if stop.is_set():return ''
+        return save_art(raw,sha256(raw).hexdigest(),directory)
+    except (OSError,ValueError):return ''
+
+def remote_art(url,stop,*,fetch=None,directory=None,private=False,normalise=None):
+    if not url or stop.is_set():return ''
+    try:
+        if not private:checked_url(url)
+        elif fetch is None:raise ValueError('Private artwork needs scoped transport')
+        root=cache_root(directory);key='remote:'+url;prefix=sha256(key.encode()).hexdigest()
+        for suffix in ('png','jpg'):
+            p=root/(prefix+'.'+suffix)
+            if p.is_file() and not p.is_symlink():
+                with p.open('rb') as f:raw=f.read(LIMIT+1)
+                try:
+                    if format_of(raw)==suffix:return str(p) if not stop.is_set() else ''
+                except ValueError:pass
+        if fetch is None:
+            final,raw=PublicFetch(budget=4,redirects=False)(url,LIMIT,stop)
+            if final!=url:return ''
+        else:raw=fetch(url,LIMIT,stop)
+        if stop.is_set():return ''
+        if normalise is not None:raw=normalise(raw)
+        return save_art(raw,key,root)
+    except (OSError,ValueError,TypeError,InterruptedError):return ''
+
+# Only image sizing/format/language/cache presentation parameters, never
+# subscriber auth, arbitrary destination URLs or extra account headers.
+_IMAGE_PARAMS=frozenset(('w','h','width','height','scale','v','version','language','proposition','default','dummy','fit','format','q','quality','crop','dpr','size','resize','mode','maxwidth','maxheight','auto'))
+def public_poster_url(url,secrets=()):
+    try:
+        p=checked_url(url,media=True)
+        decoded=unquote(unquote(p.path+'?'+p.query))
+        if any(len(s)>=4 and (s in url or s in decoded) for s in secrets):return False
+        for key,value in parse_qsl(p.query,keep_blank_values=True,strict_parsing=True,max_num_fields=24):
+            if key.casefold() not in _IMAGE_PARAMS or not re.fullmatch(r'[A-Za-z0-9._@,+-]{0,160}',value):return False
+        return True
+    except (ValueError,TypeError):return False
+
+def provider_poster(url,stop,secrets=(),directory=None,normalise=None):
+    """Fetch exact provider-provided public image CDN URL, with no account headers."""
+    validate=lambda u:public_poster_url(u,secrets)
+    if not validate(url):return ''
+    def fetch(u,limit,cancel):
+        final,data=PublicFetch(budget=5,redirects=True,media_ports=True,url_allowed=validate,accept='image/jpeg,image/png,image/webp;q=0.9,*/*;q=0.1' if normalise is not None else 'image/jpeg,image/png;q=0.9,*/*;q=0.1')(u,limit,cancel)
+        if not validate(final):raise ValueError('unexpected artwork redirect')
+        return data
+    return remote_art(url,stop,fetch=fetch,directory=directory,private=True,normalise=normalise)

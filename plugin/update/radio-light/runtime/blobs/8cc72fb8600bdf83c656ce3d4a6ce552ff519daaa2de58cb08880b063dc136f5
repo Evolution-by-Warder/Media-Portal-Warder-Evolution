@@ -1,0 +1,67 @@
+"""Private Radio Light mode proof. Not integrated into the native entry or updater."""
+from dataclasses import replace
+from pathlib import Path
+import xml.etree.ElementTree as ET
+from .engine import Portal
+from .model import Source, Registry
+
+RADIO=Source('radio','radio','Radio','Internetové rádio')
+# Exact existing Portal source identity; only the direct song worker can use it.
+SONG=Source('youtube-public','youtube','YouTube','Private Radio helper')
+
+class RadioLightPortal(Portal):
+    def home_page(self):
+        page=super().home_page()
+        return replace(page,heading='Warder Radio',menu=tuple(i for i in page.menu if i.id=='radio'),rows=(),active_menu='radio')
+    def activate(self,id):
+        return super().activate(id) if any(s.id==id and s.module=='radio' for s in self.sources) else False
+    def back(self):
+        if not self.pending and not self.stack and self.source is not None and self.source.module=='radio':
+            return False
+        return super().back()
+
+def radio_factory(source):
+    from .radio_adapter.controller import RadioController
+    from .runtime import private_module_dir
+    return RadioController(source,root=private_module_dir('radio'))
+
+def hidden_song_factory(source):
+    from .youtube.controller import YouTubeController
+    from .runtime import private_module_dir
+    private_module_dir('youtube')
+    return YouTubeController(source)
+
+def source_registry(radio=radio_factory,song=hidden_song_factory):
+    reg=Registry()
+    reg.register('radio',radio)
+    reg.register('youtube',song)
+    return (RADIO,SONG),reg
+
+def start(radio=radio_factory,song=hidden_song_factory):
+    sources,reg=source_registry(radio,song)
+    portal=RadioLightPortal(sources,reg,fixture_mode=False)
+    if not portal.choose('radio','menu'):
+        portal.close()
+        raise RuntimeError('Radio Light entry unavailable')
+    return portal
+
+def project_skin(xml, root, omitted, retained):
+    """Strip only approved inactive artwork; never alter Radio widget geometry."""
+    root=Path(root); omitted=set(omitted); retained=set(retained)
+    tree=ET.fromstring(xml)
+    for parent in tree.iter():
+        for child in list(parent):
+            for attr in ('pixmap','selectionPixmap'):
+                val=child.attrib.get(attr,'')
+                if not val:continue
+                try:name=Path(val).relative_to(root).as_posix()
+                except ValueError:continue
+                if name not in omitted:
+                    if name not in retained:raise ValueError('Unexpected skin asset '+name)
+                    continue
+                if child.attrib.get('name','').startswith('radio'):
+                    raise ValueError('Radio asset omitted: '+name)
+                if child.tag=='ePixmap':
+                    parent.remove(child);break
+                del child.attrib[attr]
+    return ET.tostring(tree,encoding='unicode')

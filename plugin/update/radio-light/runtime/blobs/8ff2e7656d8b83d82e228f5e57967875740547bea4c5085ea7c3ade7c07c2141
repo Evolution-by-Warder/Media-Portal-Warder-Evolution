@@ -1,0 +1,262 @@
+"""Optional text-only scrolling overlay on Radio→YouTube music videos.
+Timing comes from the current native seek clock, never from downloaded audio.
+The existing Radio lyrics provider supplies text; no lyrics are bundled.
+"""
+from bisect import bisect_right
+from dataclasses import dataclass
+from math import isfinite,ceil
+import unicodedata
+from queue import Queue,Empty
+from threading import Event,Thread
+from time import monotonic
+import re
+from .portal_locale import tr
+from .radio_parity.runtime import song_details as provider,song_identity as identity
+from .radio_parity.runtime.model import clean
+from urllib.request import urlopen
+from urllib.error import HTTPError
+
+SLOTS=19
+CURRENT=6
+NAMES=('karaoke_back','karaoke_hint','karaoke_measure')+tuple('karaoke_%d'%n for n in range(SLOTS))
+# Tall, narrow, top-right column leaves the main video and infobar free.
+X,W,TOP,BOTTOM,CENTRE,STEP=1120,752,42,708,340,66
+FULL_BOTTOM=1032
+_STAMP=re.compile(r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]')
+_OFFSET=re.compile(r'^\[offset\s*:\s*([+-]?\d+)\]$',re.I)
+
+def parse_lrc(raw):
+    if not isinstance(raw,str):return ()
+    entries=[];offset=0
+    for line in raw.splitlines()[:1000]:
+        match=_OFFSET.fullmatch(line.strip())
+        if match:offset=int(match.group(1))/1000.;continue
+        stamps=list(_STAMP.finditer(line))
+        if not stamps:continue
+        text=clean(_STAMP.sub('',line),300)
+        for stamp in stamps:
+            mins,sec,frac=stamp.groups()
+            if int(sec)>=60:continue
+            entries.append((int(mins)*60+int(sec)+float('0.'+frac) if frac else int(mins)*60+int(sec),text))
+    merged={}
+    for pos,text in sorted(entries):
+        pos=max(0.,pos-offset)
+        old=merged.get(pos,'')
+        merged[pos]=(' / '.join(dict.fromkeys(v for v in (old,text) if v)))[:300]
+    return tuple(sorted(merged.items())) if any(merged.values()) else ()
+
+@dataclass(frozen=True)
+class Timeline:
+    cues:tuple
+    approximate:bool=False
+    def frame(self,position,duration,height_for=None):
+        if not self.cues or position is None or not isfinite(position):return ()
+        times=tuple(p for p,_ in self.cues)
+        at=max(-1,bisect_right(times,position)-1)
+        left=times[at] if at>=0 else 0.
+        right=times[at+1] if at+1<len(times) else max(duration,left+1.)
+        fraction=max(0.,min(1.,(position-left)/max(.01,right-left)))
+        # Each cue occupies its actual wrapped height. Move upward by that
+        # height, preserving the position of every adjoining cue at transition.
+        texts=tuple(self.cues[i][1] if 0<=i<len(self.cues) else '' for i in range(at-CURRENT,at+SLOTS-CURRENT))
+        heights=[height_for(t) if height_for and t else STEP for t in texts]
+        positions=[0.]*SLOTS;positions[CURRENT]=CENTRE+STEP/2-fraction*heights[CURRENT]
+        for i in range(CURRENT+1,SLOTS):positions[i]=positions[i-1]+heights[i-1]
+        for i in range(CURRENT-1,-1,-1):positions[i]=positions[i+1]-heights[i]
+        return tuple((i,y,texts[i]) for i,y in enumerate(positions))
+
+def timeline(rows,artist,title,duration):
+    candidates=[]
+    for row in rows:
+        if not isinstance(row,dict):continue
+        if not ((provider.matches(row.get('artistName'),artist) and provider.matches(row.get('trackName'),title)) or identity.same_recording(row,artist,title)):continue
+        try:source_duration=float(row.get('duration') or 0.)
+        except (ValueError,TypeError,OverflowError):source_duration=0.
+        if not isfinite(source_duration):source_duration=0.
+        cues=parse_lrc(row.get('syncedLyrics'))
+        raw=row.get('plainLyrics')
+        plain=tuple(clean(line,300) for line in raw.splitlines()[:250] if clean(line,300)) if isinstance(raw,str) else ()
+        if not cues and not plain:continue
+        gap=abs(source_duration-duration) if source_duration>0 else 1e9
+        candidates.append((not bool(cues),gap,cues,plain,source_duration))
+    if not candidates:return None
+    _,gap,cues,plain,source_duration=min(candidates,key=lambda x:(x[0],x[1]))
+    if cues:
+        # Music videos can include an intro/outro. Preserve exact timestamps
+        # where close, scale approximately when the version durations differ.
+        scale=duration/source_duration if source_duration>0 and gap>3 else 1.
+        final=tuple((min(duration,p*scale),t) for p,t in cues if p*scale<=duration)
+        if any(t for _,t in final):return Timeline(final,gap>3)
+        if not plain:plain=tuple(text for _,text in cues if text)
+    if plain:
+        # Plain text still scrolls, explicitly marked as approximate timing.
+        return Timeline(tuple((duration*i/len(plain),text) for i,text in enumerate(plain)),True)
+    return None
+
+def lookup(artist,title,duration,stop,opener=None):
+    opener=opener or urlopen
+    if not artist or not title or not 0<duration<86400 or stop.is_set():return None
+    queries=[]
+    for name in provider.title_options(title):
+        queries.append((artist,name))
+        a,t=identity.query_pair(artist,name)
+        if (a,t)!=(artist,name):queries.append((a,t))
+    matches=[]
+    for a,t in dict.fromkeys(queries):
+        if stop.is_set():return None
+        params={'artist_name':a,'track_name':t}
+        try:
+            rows=provider.read_response(provider.LRCLIB,params,opener,timeout=5)
+            if not isinstance(rows,list):raise ValueError('Invalid lyrics response')
+        except (OSError,ValueError,TypeError) as exc:
+            if isinstance(exc,HTTPError) and exc.code in (401,403,429):return timeline(matches,artist,title,duration)
+            # Same compact provider fallback already used in Radio lyrics.
+            try:
+                rows=[];index=provider.read_response('https://lrclib.net/api/v2/search',params,opener,timeout=5)
+                for row in index if isinstance(index,list) else ():
+                    if stop.is_set():return None
+                    if not isinstance(row,dict) or not identity.same_recording(row,artist,title):continue
+                    ident=row.get('id')
+                    if type(ident) is not int or ident<=0 or not (row.get('hasSyncedLyrics') or row.get('hasPlainLyrics')):continue
+                    value=provider.read_response('https://lrclib.net/api/get/%d'%ident,{},opener,timeout=5)
+                    if isinstance(value,dict) and value.get('id')==ident:rows.append(value)
+                    if len(rows)>=6:break
+            except (OSError,ValueError,TypeError):return timeline(matches,artist,title,duration)
+        for row in rows[:100]:
+            if isinstance(row,dict) and ((provider.matches(row.get('artistName'),artist) and provider.matches(row.get('trackName'),t)) or identity.same_recording(row,artist,title)):
+                # Preserve exact row identity; normalise only the recognized
+                # titled/numbered version for the shared timeline resolver.
+                matches.append({**row,'artistName':artist,'trackName':title})
+        result=timeline(matches,artist,title,duration)
+        if result is not None and not result.approximate:return result if not stop.is_set() else None
+    return timeline(matches,artist,title,duration) if not stop.is_set() else None
+
+def estimate_width(text):
+    # Conservative fallback on images which do not expose native text metrics.
+    units=0.
+    for char in text:
+        if unicodedata.combining(char):continue
+        if unicodedata.east_asian_width(char) in ('W','F'):units+=1.04
+        elif char in "ilI.,:; !|'":units+=.38
+        elif char in 'MW@%#mw':units+=.95
+        else:units+=.68
+    return units*32
+
+def wrap_cue(text,width_for=estimate_width):
+    """Explicitly wrap words using the largest displayed font, never truncate."""
+    if not text:return ('',)
+    width=W-24;line='';lines=[]
+    for word in text.split():
+        if width_for(word)>width:
+            if line:lines.append(line);line=''
+            part=''
+            for char in word:
+                if part and not unicodedata.combining(char) and width_for(part+char)>width:
+                    lines.append(part);part=char
+                else:part+=char
+            line=part
+            continue
+        candidate=(line+' '+word).strip()
+        if line and width_for(candidate)>width:lines.append(line);line=word
+        else:line=candidate
+    if line:lines.append(line)
+    return tuple(lines) or ('',)
+
+class Overlay:
+    def __init__(self,screen,artist,title,width,height,lookup_fn=None):
+        self.screen=screen;self.artist=artist;self.title=title;self.factor=min(width/1920,height/1080,1.0)
+        self.lookup=lookup_fn or lookup;self.stop=Event();self.result=Queue(maxsize=1);self.started=False;self.finished=False;self.enabled=True;self.timeline=None;self.positions={};self.sizes={};self.layouts={};self.native_metrics=None;self.bottom=None;self.last={};self.hint='';self.notice_until=0.;self.hide()
+    def hide(self):
+        for name in NAMES:self.screen[name].hide()
+    def close(self):
+        self.stop.set();self.enabled=False;self.hide()
+    def toggle(self):
+        if self.stop.is_set():return
+        self.enabled=not self.enabled
+        if not self.enabled:self.hide()
+        elif self.finished and self.timeline is None:
+            self.notice_until=monotonic()+3.
+    def _layout(self,text):
+        cached=self.layouts.get(text)
+        if cached is not None:return cached
+        if not text:return '',STEP
+        from enigma import eSize
+        measure=self.screen['karaoke_measure'];instance=measure.instance
+        widths={};line_height=44
+        def metrics(value):
+            measure.setText(value);size=instance.calculateSize()
+            return size.width()/self.factor,size.height()/self.factor
+        if self.native_metrics is None and instance is not None:
+            try:
+                instance.resize(eSize(round(1920*self.factor),round(160*self.factor)))
+                a,h=metrics('M');b,_=metrics('MMMM')
+                # Reject APIs returning the widget bounds or clipped sizes.
+                self.native_metrics=5<a<48 and 20<h<65 and 2.5*a<b<5*a
+            except (AttributeError,TypeError,RuntimeError,ValueError):self.native_metrics=False
+        def width_for(value):
+            if value in widths:return widths[value]
+            nonlocal line_height
+            result=estimate_width(value)
+            if self.native_metrics:
+                try:
+                    # Actual receiver's Regular font at the highlighted size.
+                    w,h=metrics(value)
+                    if w>0 and 20<h<65:
+                        result=w;line_height=max(line_height,ceil(h)+8)
+                except (AttributeError,TypeError,RuntimeError,ValueError):pass
+            widths[value]=result;return result
+        measure.hide()
+        lines=wrap_cue(text,width_for)
+        height=max(STEP,len(lines)*line_height+10)
+        result=('\n'.join(lines),height)
+        if len(self.layouts)>=512:self.layouts.pop(next(iter(self.layouts)))
+        self.layouts[text]=result;return result
+    def _viewport(self,bar_visible):
+        from enigma import ePoint,eSize
+        bottom=BOTTOM if bar_visible else FULL_BOTTOM
+        if bottom!=self.bottom:
+            back=self.screen['karaoke_back'];hint=self.screen['karaoke_hint']
+            if back.instance is not None and hint.instance is not None:
+                back.instance.resize(eSize(round((W+24)*self.factor),round((bottom-TOP+35)*self.factor)))
+                hint.instance.move(ePoint(round(X*self.factor),round(bottom*self.factor)))
+                self.bottom=bottom
+        return bottom
+    def tick(self,position,duration,visible=True,bar_visible=True):
+        if self.stop.is_set() or not self.enabled or not visible or position is None or duration is None or duration<=0:
+            self.hide();return
+        bottom=self._viewport(bar_visible)
+        if not self.started:
+            self.started=True;stop=self.stop
+            def job():
+                try:result=self.lookup(self.artist,self.title,duration,stop)
+                except Exception:result=None
+                if not stop.is_set():self.result.put_nowait(result)
+            Thread(target=job,daemon=True,name='warder-radio-karaoke').start()
+        if not self.finished:
+            try:
+                self.timeline=self.result.get_nowait();self.finished=True
+                if self.timeline is None:self.notice_until=monotonic()+3.
+            except Empty:pass
+        if self.timeline is None:
+            self.hide()
+            if not self.finished or monotonic()<self.notice_until:
+                self.screen['karaoke_hint'].setText(tr('Načítavam text skladby…' if not self.finished else 'Text skladby nie je dostupný'))
+                self.screen['karaoke_hint'].show()
+            return
+        from enigma import ePoint,eSize
+        self.screen['karaoke_back'].show()
+        hint=tr('TEXT: vypnúť text')+(' · '+tr('orientačné časovanie') if self.timeline.approximate else '')
+        if hint!=self.hint:self.hint=hint;self.screen['karaoke_hint'].setText(hint)
+        self.screen['karaoke_hint'].show()
+        for slot,y,text in self.timeline.frame(position,duration,lambda t:self._layout(t)[1]):
+            name='karaoke_%d'%slot;widget=self.screen[name];rendered,height=self._layout(text)
+            if not text or y<TOP or y+height>bottom:
+                widget.hide();continue
+            pos=(round(X*self.factor),round(y*self.factor));size=(round(W*self.factor),ceil(height*self.factor))
+            if widget.instance is not None:
+                if self.sizes.get(name)!=size:
+                    widget.instance.resize(eSize(*size));self.sizes[name]=size
+                if self.positions.get(name)!=pos:
+                    widget.instance.move(ePoint(*pos));self.positions[name]=pos
+            if self.last.get(name)!=rendered:widget.setText(rendered);self.last[name]=rendered
+            widget.show()

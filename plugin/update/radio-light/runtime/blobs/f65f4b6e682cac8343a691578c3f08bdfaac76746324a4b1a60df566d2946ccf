@@ -1,0 +1,421 @@
+"""Native presentation only. The caller owns playback, actions and timers."""
+from dataclasses import dataclass
+from datetime import datetime
+from html import escape
+from ..portal_locale import button,date_fields,tr
+from pathlib import Path
+import math
+import os
+import hashlib
+import struct
+import tempfile
+import zlib
+
+ART=Path(__file__).parent/'art'
+KEYS={
+    'ok':'OK  Zavrieť','list':'↑/↓  Zoznam','stations':'↑/↓  Stanice',
+    'audio':'AUDIO  Zvuk','epg':'EPG  Program','source':'MENU  Zdroj',
+    'previous':'0  Predchádzajúca','seek':'REW / FF  Posun','pause':'PLAY  Pauza','resume':'PLAY  Pokračovať','video_info':'INFO  Video',
+    'record':'REC  Nahrať','record_stop':'REC  Zastaviť','lyrics':'TEXT  Text skladby',
+    'radio_info':'INFO  Informácie','subtitles':'SUB  Titulky','film_info':'INFO  Film'}
+ALLOWED={
+    'iptv':('ok','list','audio','epg','subtitles','source'),
+    'worldtv':('ok','list','audio','epg','subtitles','previous','source'),
+    'livetv':('ok','list','audio','epg','subtitles','previous','source'),
+    'camera':('ok','list','audio','previous','source'),
+    'youtube':('ok','pause','resume','audio','subtitles','seek','video_info'),
+    'radio':('ok','stations','record','record_stop','pause','resume','seek','lyrics','radio_info'),
+    'vod':('ok','pause','resume','audio','subtitles','seek','film_info'),
+    'localmedia':('ok','list','pause','resume','audio','subtitles','seek','film_info','lyrics')}
+# Shared visual identity, distinct contents and artwork for each module.
+MODULE_NAMES={'iptv':'IPTV','worldtv':'World TV','livetv':'World TV','camera':'Webkamery','youtube':'YouTube','radio':'Radio','vod':'IPTV','localmedia':'Media Player'}
+KINDS={key:'Media Portal Warder Evolution - '+name for key,name in MODULE_NAMES.items()}
+MARKS={'iptv':'TV','worldtv':'TV','livetv':'TV','camera':'CAM','youtube':'YT','radio':'FM','vod':'FIL','localmedia':'MED'}
+
+@dataclass(frozen=True)
+class BarState:
+    module: str
+    title: str
+    resolution: str=''
+    position: str=''
+    technical: str=''
+    line1: str=''
+    right1: str=''
+    line2: str=''
+    right2: str=''
+    progress: float=None
+    thumbnail: str=''
+    cover: str=''
+    mark: str=''
+    video_quality: str=''
+    bitrate: str=''
+    source_address: str=''
+    badges: tuple=()
+    bitrate_color: str='#ff9c00'
+
+LABELS=('resolution','position','title','mark','line1','right1','line2','right2','technical','kind','clock','seconds','weekday','date','video_quality','bitrate')
+PIXMAPS=('panel','thumbnail','cover_radio','cover_vod','cover_youtube')+tuple('keybg%d'%i for i in range(5))+tuple('statusbg%d'%i for i in range(8))
+NAMES=LABELS+PIXMAPS+('progress',)+tuple('key%d'%i for i in range(5))+tuple('status%d'%i for i in range(8))
+
+def build_skin(width,height,name='WarderPortalPlayer',art_dir=ART,camera=False,module='iptv',radio_cover=False):
+    """Match approved FHD geometry; HD uses pre-scaled immutable derivatives."""
+    factor=min(width/1920,height/1080,1.0)
+    if factor <= 0:raise ValueError('Invalid desktop dimensions')
+    def n(v):return round(v*factor)
+    def geo(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),max(1,n(w)),max(1,n(h)))
+    out=['<screen name="%s" position="center,center" size="%d,%d" flags="wfNoBorder" backgroundColor="#ff000000" transparent="1">'%(escape(name,quote=True),n(1920),n(1080))]
+    out.append('<widget name="startup_cover" %s zPosition="0" backgroundColor="#080808" transparent="0" />'%geo(0,0,1920,1080))
+    if camera:out.append('<widget name="camera_frame" %s zPosition="0" alphatest="off" scale="1" />'%geo(0,0,1920,1080))
+    X,Y=60,747
+    def label(k,x,y,w,h,size,color='#e5effa',align='left'):
+        out.append('<widget name="%s" %s font="Regular;%d" halign="%s" valign="center" transparent="1" foregroundColor="%s" zPosition="3" noWrap="1" />'%(k,geo(X+x,Y+y,w,h),max(1,n(size)),align,color))
+    def pix(k,x,y,w,h,asset=None,z=1):
+        extra=''
+        if asset:
+            suffix='-hd' if factor<=.8 else ''
+            extra=' pixmap="%s"'%escape(str(Path(art_dir)/(asset+suffix+'.png')),quote=True)
+        out.append('<widget name="%s" %s%s alphatest="blend" zPosition="%d" scale="1" />'%(k,geo(x,y,w,h),extra,z))
+    pix('panel',X,Y,1800,302,'panel')
+    label('resolution',37,15,182,53,27,'#c5e1fc','center')
+    label('position',240,14,153,55,25,'#bed7f1')
+    # The clock is in the header exclusively for IPTV (including VOD).
+    if module=='youtube':label('title',246,9,1520,47,40)
+    else:label('title',411,13,1015,58,42)
+    label('mark',48,92,160,103,46,'#bfdafa','center')
+    # One shared, raised blue bezel and a wider native pixmap. Keep
+    # standard station artwork at 5:3 and the YouTube picon-area thumbnail.
+    pix('thumbnail',X+48,Y+94,160,100,z=4)
+    # Keep module-specific content rows and the selected station/film artwork.
+    # A compact 2×4 strip is reserved for actually reported stream properties.
+    if module=='radio':
+        label('line1',246,83,780,42,30,'#c4e0ba')
+        label('right1',1030,83,110,42,23,'#c4e0ba','right')
+        label('line2',246,150,780,42,29,'#b5cfe7')
+        label('right2',1030,150,110,42,23,'#b5cfe7','right')
+    else:
+        label('line1',246,83,780,42,30,'#c4e0ba')
+        label('right1',1029,83,108,42,23,'#c4e0ba','right')
+        label('line2',246,150,780,42,29,'#b5cfe7')
+        label('right2',1029,150,108,42,23,'#b5cfe7','right')
+    out.append('<widget name="progress" %s zPosition="2" backgroundColor="#303a48" foregroundColor="#559de8" borderWidth="1" borderColor="#386c9b" />'%geo(X+249,Y+131,883,11))
+    for i in range(8):
+        x=1140+(i%4)*72;y=84+(i//4)*58
+        pix('statusbg%d'%i,X+x,Y+y,72,49)
+        label('status%d'%i,x+2,y,68,49,20,'#e1e9f4','center')
+    label('video_quality',37,217,192,33,21,'#b5cfe7','center')
+    label('bitrate',241,217,373,33,23,'#ff9c00')
+    label('technical',622,217,492,33,21,'#a9c9e6')
+    label('kind',1122,217,640,33,21,'#9ac4ec','right')
+    # Only IPTV uses the clock inside the raised header. Other modules
+    # preserve the T165 clock and title layout exactly.
+    if module in ('iptv','vod'):
+        label('clock',1440,17,257,49,40,align='right')
+        label('seconds',1699,22,66,43,26,'#e5effa','left')
+    else:
+        label('clock',1440,74,257,51,50,align='right')
+        label('seconds',1699,79,66,44,30,'#e5effa','left')
+    label('weekday',1432,125,333,34,27,'#b8d5e8','right')
+    label('date',1432,159,333,33,27,'#b8d5e8','right')
+    for i in range(5):
+        x=35+i*348
+        pix('keybg%d'%i,X+x,Y+258,286,35,'key')
+        label('key%d'%i,x+8,258,270,35,23,align='center')
+    if module=='radio':
+        pix('cover_radio',78,387,360,360,z=2)
+    elif module in ('iptv','vod'):
+        pix('cover_vod',78,387,252,360,z=2)
+    elif module=='youtube' and radio_cover:
+        pix('cover_youtube',78,387,360,360,z=2)
+        # A tall, narrow transparent lyric column in the upper-right corner.
+        from ..radio_karaoke import X as KX,W as KW,TOP as KT,BOTTOM as KB,CENTRE as KC,STEP as KS,SLOTS as KN,CURRENT as KI
+        out.append('<widget name="karaoke_back" %s zPosition="4" backgroundColor="#68000000" transparent="0" />'%geo(KX-12,KT-8,KW+24,KB-KT+35))
+        # Hidden native measurement label uses the largest lyric font.
+        out.append('<widget name="karaoke_measure" %s zPosition="0" font="Regular;%d" noWrap="1" transparent="1" />'%(geo(KX,KT,KW,KS),max(1,n(32))))
+        for i in range(KN):
+            colour='#f3cd78' if i==KI else '#e4e9ef' if abs(i-KI)<=2 else '#afbdcc'
+            out.append('<widget name="karaoke_%d" %s zPosition="5" font="Regular;%d" foregroundColor="%s" halign="center" valign="center" transparent="1" />'%(i,geo(KX,max(KT,min(KB-KS,KC+(i-KI)*KS)),KW,KS),max(1,n(32 if i==KI else 27)),colour))
+        out.append('<widget name="karaoke_hint" %s zPosition="5" font="Regular;%d" foregroundColor="#b9c9d8" halign="right" valign="center" transparent="1" />'%(geo(KX,KB,KW,24),max(1,n(19))))
+    return ''.join(out)+'</screen>'
+
+def clock_fields(now):
+    weekday,date=date_fields(now)
+    return now.strftime('%H:%M'),weekday,date
+
+# Original, user-selected HD Glass icon set on the active receiver.
+SAT_ICONS=Path('/usr/share/enigma2/hd_glass17/icons')
+SAT_NAMES={'AUD':'i_audiow.png','SBT':'i_subtit.png','MPG':'mpg.png','AAC':'aac.png',
+    'AC3':'i_dolbyw.png','DTS':'dts.png','HDR':'hdr.png','HLG':'hlg.png','SD':'i_sdw.png',
+    'HD':'i_hdw.png','FHD':'i_fhd.png','4K':'4k.png','8K':'8k.png',
+    'HEVC':'hevc.png','AVC':'avc.png','HDR10':'hdr10.png'}
+# Native SAT icon faces are the top 49 rows of the 72x72 graphic.
+# Preserve the selected installed bevel without the mirrored area.
+# Decode the tiny native PNG with the standard library only.
+_FACE_CACHE=None
+_FACE_PATHS={}
+def _native_status_frame(path):
+    """Reuse the active SAT icon's exact bevel and colour for every badge.
+
+    The status wording is drawn by one native Label style, so newly added
+    codecs never fall back to a differently styled, pre-lettered image.
+    """
+    global _FACE_CACHE
+    try:
+        st=path.stat()
+        key=(str(path),st.st_mtime_ns,st.st_size)
+        if key in _FACE_PATHS:return _FACE_PATHS[key]
+        if st.st_size>262144:return None
+        raw=path.read_bytes()
+        if raw[:8]!=b'\x89PNG\r\n\x1a\n':return None
+        offset=8;header=None;parts=[];palette=b'';trans=b'';profile=[]
+        while offset+12<=len(raw):
+            length=struct.unpack_from('>I',raw,offset)[0];end=offset+12+length
+            if end>len(raw):return None
+            name=raw[offset+4:offset+8];data=raw[offset+8:end-4]
+            if zlib.crc32(name+data)&0xffffffff!=struct.unpack_from('>I',raw,end-4)[0]:return None
+            if name==b'IHDR':header=data
+            elif name==b'IDAT':parts.append(data)
+            elif name==b'PLTE':palette=data
+            elif name==b'tRNS':trans=data
+            elif name in (b'gAMA',b'cHRM',b'sRGB',b'iCCP'):profile.append((name,data))
+            elif name==b'IEND':break
+            offset=end
+        if not header or len(header)!=13 or not parts:return None
+        width,height,bits,color,compression,filt,interlace=struct.unpack('>IIBBBBB',header)
+        if (width,height)!=(72,72) or compression or filt or interlace:return None
+        channels={0:1,2:3,3:1,4:2,6:4}.get(color)
+        if not channels or bits not in (1,2,4,8,16):return None
+        stride=(width*channels*bits+7)//8;bpp=max(1,(channels*bits+7)//8)
+        decoder=zlib.decompressobj()
+        rows=decoder.decompress(b''.join(parts),(stride+1)*height+1)
+        if len(rows)!=(stride+1)*height or not decoder.eof:return None
+        previous=bytearray(stride);faces=[]
+        mask=(1<<bits)-1
+        def paeth(a,b,c):
+            p=a+b-c;da,db,dc=abs(p-a),abs(p-b),abs(p-c)
+            return a if da<=db and da<=dc else b if db<=dc else c
+        def scale(v):return (v*255+mask//2)//mask
+        for y in range(49):
+            at=y*(stride+1);kind=rows[at];line=bytearray(rows[at+1:at+1+stride])
+            if kind>4:return None
+            for i,v in enumerate(line):
+                a=line[i-bpp] if i>=bpp else 0;b=previous[i];c=previous[i-bpp] if i>=bpp else 0
+                predictor=0 if kind==0 else a if kind==1 else b if kind==2 else (a+b)//2 if kind==3 else paeth(a,b,c)
+                line[i]=(v+predictor)&255
+            previous=line
+            if bits==8:values=list(line)
+            elif bits==16:values=[(line[i]<<8)|line[i+1] for i in range(0,len(line),2)]
+            else:values=[(v>>shift)&mask for v in line for shift in range(8-bits,-1,-bits)]
+            pixels=[]
+            for x in range(width):
+                v=values[x*channels:(x+1)*channels]
+                if color==3:
+                    i=v[0];rgb=palette[i*3:i*3+3]
+                    if len(rgb)!=3:return None
+                    pixel=tuple(rgb)+(trans[i] if i<len(trans) else 255,)
+                elif color==6:pixel=tuple(scale(a) for a in v)
+                elif color==2:
+                    transparent=len(trans)==6 and tuple(v)==struct.unpack('>HHH',trans)
+                    pixel=tuple(scale(a) for a in v)+(0 if transparent else 255,)
+                elif color==4:pixel=(scale(v[0]),)*3+(scale(v[1]),)
+                else:
+                    transparent=len(trans)==2 and v[0]==struct.unpack('>H',trans)[0]
+                    pixel=(scale(v[0]),)*3+(0 if transparent else 255,)
+                pixels.append(pixel)
+            # FHD is a short central glyph. Keep the existing edge pixels and
+            # bevel entirely intact; extend that row's interior gradient from
+            # the untouched left/right interior columns over the old wording.
+            if 8<=y<=42:
+                left,right=pixels[9],pixels[62]
+                for x in range(10,62):
+                    pixels[x]=tuple((a*(62-x)+b*(x-9)+26)//53 for a,b in zip(left,right))
+            faces.append(b'\x00'+bytes(c for pixel in pixels for c in pixel))
+        def chunk(name,data):return struct.pack('>I',len(data))+name+data+struct.pack('>I',zlib.crc32(name+data)&0xffffffff)
+        out=raw[:8]+chunk(b'IHDR',struct.pack('>IIBBBBB',72,49,8,6,0,0,0))
+        out+=b''.join(chunk(name,data) for name,data in profile)
+        out+=chunk(b'IDAT',zlib.compress(b''.join(faces)))+chunk(b'IEND',b'')
+        if _FACE_CACHE is None:_FACE_CACHE=tempfile.TemporaryDirectory(prefix='warder-status-face-')
+        target=Path(_FACE_CACHE.name)/(hashlib.sha256(out).hexdigest()+'.png')
+        target.write_bytes(out);_FACE_PATHS[key]=target
+        return target
+    except (OSError,ValueError,TypeError,IndexError,struct.error,zlib.error):return None
+
+def status_art(value,art_dir=ART,sat_dir=SAT_ICONS):
+    # Every active badge, including HEVC/AVC and languages, has ONE frame
+    # and ONE native text style. Follow the user's currently installed SAT set.
+    for name in ('i_fhd.png','i_hdw.png','i_audiow.png'):
+        path=sat_dir/name
+        if path.is_file():
+            face=_native_status_frame(path)
+            if face is not None:return face,True
+    return art_dir/'sat-status-blank.png',True
+
+def configured_bitrate_color(default):
+    try:
+        from Components.config import config
+        value=config.plugins.setupGlass17.par115.value
+        if isinstance(value,str) and len(value)==7 and value.startswith('#') and all(c in '0123456789abcdefABCDEF' for c in value[1:]):return value
+    except Exception:pass
+    return default
+
+class ArtSlot:
+    """Asynchronous ePicLoad, old callbacks cannot display after hiding/change."""
+    def __init__(self,widget,factory,ready,wide=False):
+        self.widget,self.factory,self.ready=widget,factory,ready;self.wide=bool(wide)
+        self.decoder=self.connection=self.signal=self.callback=None
+        self.token=0;self.path='';self.committed=False
+    def clear(self):
+        self.token+=1
+        if self.connection is not None:
+            try:self.connection.disconnect()
+            except Exception:pass
+        elif self.signal is not None and self.callback in self.signal:self.signal.remove(self.callback)
+        self.decoder=self.connection=self.signal=self.callback=None
+        self.path='';self.committed=False;self.widget.hide()
+    def load(self,path):
+        if path==self.path:return
+        self.clear()
+        if not path or not os.path.isfile(path) or not self.widget.instance:return
+        self.path=path;token=self.token
+        try:
+            decoder=self.decoder=self.factory()
+            def complete(*unused):
+                if token!=self.token or decoder is not self.decoder:return
+                try:data=decoder.getData()
+                except Exception:data=None
+                if data is None:self.clear();return
+                try:self.widget.instance.setPixmap(data);self.committed=True;self.widget.show();self.ready()
+                except Exception:self.clear()
+            self.callback=complete
+            if hasattr(decoder.PictureData,'get'):
+                self.signal=decoder.PictureData.get();self.signal.append(complete)
+            else:self.connection=decoder.PictureData.connect(complete)
+            w,h=self.widget.getSize()
+            # Original standalone HomeThumbs.decode_parameters: fill the 16:9
+            # target without native aspect-ratio letterboxing. Other artwork
+            # (posters, flags, radio and picons) keeps its existing behavior.
+            decoder.setPara((w,h,0,0,False,1,'#00000000') if self.wide else (w,h,1,1,False,1,'#ff000000'))
+            if decoder.startDecode(path)!=0:self.clear()
+        except Exception:self.clear()
+
+class Infobar:
+    """Widget binder for one existing Screen. No navigation or playback calls.
+
+    Mount during Screen.__init__, call update after layout (onLayoutFinish);
+    all calls must be on Enigma UI thread. callbacks is actual implemented
+    capability mapping, not illustrative keys. dispatch invokes only an
+    allowed current callback; caller maps native remote actions to dispatch.
+    """
+    def __init__(self,screen,label_factory=None,pixmap_factory=None,progress_factory=None,decoder_factory=None):
+        if label_factory is None:
+            from Components.Label import Label
+            from Components.Pixmap import Pixmap
+            from Components.ProgressBar import ProgressBar
+            from enigma import ePicLoad
+            label_factory=lambda:Label('')
+            pixmap_factory=Pixmap;progress_factory=ProgressBar;decoder_factory=ePicLoad
+        self.screen=screen;self.visible=True;self.state=None;self.callbacks={};self.status_pixes={}
+        kind=getattr(screen,'kind','iptv')
+        self.labels=LABELS
+        for name in self.labels+tuple('key%d'%i for i in range(5))+tuple('status%d'%i for i in range(8)):screen[name]=label_factory()
+        self.pixmaps=tuple(n for n in PIXMAPS if (not n.startswith(('cover_','frame_')) or n.endswith('_'+kind) or n=='cover_vod' and kind in ('iptv','vod')) and (n!='cover_youtube' or getattr(screen,'radio_cover',False)))
+        for name in self.pixmaps:
+            screen[name]=pixmap_factory()
+            if name.startswith(('cover_','frame_','statusbg')):screen[name].hide()
+        screen['progress']=progress_factory()
+        self.names=self.labels+self.pixmaps+('progress',)+tuple('key%d'%i for i in range(5))+tuple('status%d'%i for i in range(8))
+        self.slots={name:ArtSlot(screen[name],decoder_factory,lambda name=name:self._art_ready(name)) for name in self.pixmaps if name=='thumbnail' or name.startswith('cover_')}
+    def _art_ready(self,name):
+        if not self.visible:return
+        if name=='thumbnail':self.screen['mark'].hide()
+    def update(self,state,callbacks=None,now=None):
+        if state.module not in ALLOWED:raise ValueError('Unknown media module')
+        self.state=state;self.callbacks={k:v for k,v in (callbacks or {}).items() if k in ALLOWED[state.module] and callable(v)}
+        # Same key position for toggle alternatives; never advertise both.
+        for a,b in (('pause','resume'),('record','record_stop')):
+            if b in self.callbacks:self.callbacks.pop(a,None)
+        self._render(now or datetime.now())
+    def _render(self,now):
+        if not self.visible or self.state is None:return
+        s=self.state;w=self.screen
+        for k in ('resolution','position','title','line1','right1','line2','right2','video_quality','bitrate'):
+            value=str(getattr(s,k) or '')[:480]
+            w[k].setText(value)
+            (w[k].show if value else w[k].hide)()
+        if s.module=='youtube':w['position'].hide()
+        tech=' · '.join(v for v in (s.source_address,s.technical) if v)
+        w['technical'].setText(tech[:240]);(w['technical'].show if tech else w['technical'].hide)()
+        self._bitrate_color(s.bitrate_color)
+        for i in range(8):
+            value=s.badges[i] if i<len(s.badges) else ''
+            self._status_icon(i,value,len(s.badges))
+        for k,v in (('kind','Media Portal Warder Evolution - '+tr(MODULE_NAMES[s.module])),('mark',s.mark or MARKS[s.module])):
+            w[k].setText(v);w[k].show()
+        self.update_clock(now)
+        w['panel'].show()
+        for i,k in enumerate([k for k in ALLOWED[s.module] if k in self.callbacks]+['']*5):
+            if i>=5:break
+            w['key%d'%i].setText(button(KEYS.get(k,'')))
+            for widget in (w['key%d'%i],w['keybg%d'%i]):(widget.show if k else widget.hide)()
+        v=s.progress
+        if isinstance(v,(float,int)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=1:
+            w['progress'].setValue(round(v*100));w['progress'].show()
+        else:w['progress'].hide()
+        paths={'thumbnail':s.thumbnail,'cover_radio':s.cover if s.module=='radio' else '','cover_vod':s.cover if s.module=='vod' else '', 'cover_youtube':s.cover if s.module=='youtube' else ''}
+        for k,slot in self.slots.items():
+            p=paths[k]
+            if slot.path!=p:
+                slot.load(p)
+            elif not p:
+                slot.clear()
+            elif slot.committed:
+                self._art_ready(k)
+    def _bitrate_color(self,default):
+        try:
+            from skin import parseColor
+            widget=self.screen['bitrate'].instance
+            if widget is not None:widget.setForegroundColor(parseColor(configured_bitrate_color(default)))
+        except (ImportError,RuntimeError,AttributeError,TypeError,ValueError):pass
+    def _status_icon(self,index,value,count):
+        label=self.screen['status%d'%index];pix=self.screen['statusbg%d'%index]
+        if not value:label.hide();pix.hide();return
+        path,needs_label=status_art(value)
+        label.setText(value)
+        try:
+            from Tools.LoadPixmap import LoadPixmap
+            from enigma import getDesktop,ePoint
+            if pix.instance is not None:
+                key=str(path)
+                if self.status_pixes.get(index)!=key:
+                    bm=LoadPixmap(key)
+                    if bm is not None:
+                        pix.instance.setPixmap(bm);self.status_pixes[index]=key
+                    else:needs_label=True
+                # A single line of <=4 icons is vertically centered; additional
+                # icons stack without reflections or overlap.
+                sz=getDesktop(0).size();f=min(sz.width()/1920,sz.height()/1080,1.0)
+                x=60+1140+(index%4)*72;y=747+(111 if count<=4 else 84+(index//4)*58)
+                pix.instance.move(ePoint(round(x*f),round(y*f)))
+                if label.instance is not None:label.instance.move(ePoint(round((x+2)*f),round(y*f)))
+            else:needs_label=True
+        except (ImportError,RuntimeError,AttributeError,TypeError,OSError):needs_label=True
+        pix.show()
+        (label.show if needs_label else label.hide)()
+
+    def update_clock(self,now=None):
+        if not self.visible:return
+        now=now or datetime.now()
+        for k,v in zip(('clock','weekday','date'),clock_fields(now)):
+            self.screen[k].setText(v);self.screen[k].show()
+        self.screen['seconds'].setText(now.strftime(':%S'));self.screen['seconds'].show()
+    def dispatch(self,key):
+        callback=self.callbacks.get(key)
+        if callback is None:return False
+        callback();return True
+    def hide(self):
+        self.visible=False
+        for slot in self.slots.values():slot.clear()
+        for k in self.names:self.screen[k].hide()
+    def show(self):
+        self.visible=True;self._render(datetime.now())
+    def close(self):
+        self.hide();self.callbacks={};self.state=None

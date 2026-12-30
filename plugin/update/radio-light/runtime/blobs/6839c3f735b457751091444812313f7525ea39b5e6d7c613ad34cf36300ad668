@@ -1,0 +1,62 @@
+"""Private ZIP discovery, independent of its filename. Production stays HTTPS."""
+from pathlib import Path
+import os,stat,zipfile
+from . import portal_update_bootstrap as updater
+
+class LocalZipFeed:
+    def __init__(self,store,base,directory=Path('/tmp')):
+        self.store=store;self.base=Path(base);self.directory=Path(directory);self.selected=None
+    def _paths(self):
+        try:return tuple(sorted(p for p in self.directory.iterdir() if p.suffix.lower()=='.zip' and p.is_file() and not p.is_symlink()))
+        except OSError:return ()
+    def has_local_candidate(self):return bool(self._paths())
+    @staticmethod
+    def _read_entry(z,name,limit):
+        rows=[i for i in z.infolist() if i.filename==name]
+        if len(rows)!=1 or rows[0].is_dir() or rows[0].file_size>limit:raise updater.UpdateError('Chýba potrebný blok aktualizácie')
+        with z.open(rows[0]) as source:data=source.read(limit+1)
+        if len(data)>limit:raise updater.UpdateError('Neplatná veľkosť aktualizácie')
+        return data
+    @staticmethod
+    def _open(path):
+        fd=os.open(str(path),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        f=os.fdopen(fd,'rb')
+        s=os.fstat(f.fileno())
+        if not stat.S_ISREG(s.st_mode) or s.st_size>updater.MAX_TOTAL+updater.MAX_MANIFEST:
+            f.close();raise updater.UpdateError('Neplatný súbor aktualizácie')
+        return f
+    def manifest(self):
+        self.selected=None
+        current=self.store.current()
+        highest=self.store._state()['highest']
+        choices=[]
+        for path in self._paths():
+            try:
+                with self._open(path) as f,zipfile.ZipFile(f) as z:
+                    raw=self._read_entry(z,'manifest.json',updater.MAX_MANIFEST)
+                    sig=self._read_entry(z,'manifest.sig',64)
+                target=updater.parse(raw,sig,self.store.verify_fn)
+                if current is not None and current[0].name==target.name:pass
+                elif target.generation<self.store.floor or target.generation<=highest or not updater.newer(target,self.base,current):continue
+                choices.append((target.generation,target.name,path,raw,sig))
+            except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,NotImplementedError,EOFError):
+                continue
+        if not choices:raise updater.UpdateError('V /tmp nie je nová podpísaná aktualizácia Warder')
+        generation=max(v[0] for v in choices);latest=[v for v in choices if v[0]==generation]
+        if len({v[1] for v in latest})!=1:raise updater.UpdateError('Dve rozdielne aktualizácie s rovnakou verziou')
+        _,_,self.selected,raw,sig=latest[0]
+        return raw,sig
+    def blob(self,digest,size):
+        if self.selected is None or not updater.HEX.fullmatch(digest) or type(size) is not int or not 0<=size<=updater.MAX_BLOB:
+            raise updater.UpdateError('Neplatný blok aktualizácie')
+        try:
+            with self._open(self.selected) as f,zipfile.ZipFile(f) as z:
+                return self._read_entry(z,'blobs/'+digest,size)
+        except (OSError,RuntimeError,zipfile.BadZipFile,EOFError) as e:
+            raise updater.UpdateError('Súbor aktualizácie už nie je dostupný') from e
+
+def make_feed(store,base):
+    # The immutable private alpha159 bootstrap advertises PATH. Do not
+    # permit its local development transport in a production installation.
+    if getattr(updater.Feed,'PATH',None) is not None:return LocalZipFeed(store,base)
+    return updater.Feed()

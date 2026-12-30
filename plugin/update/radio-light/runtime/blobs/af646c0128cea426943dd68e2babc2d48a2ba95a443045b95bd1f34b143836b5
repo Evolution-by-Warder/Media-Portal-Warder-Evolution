@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Warder Evolution, 2026-11-29. Resolve one ID in a standalone interpreter."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import sys
+
+
+def main():
+    if len(sys.argv) not in (4, 5) or sys.argv[3] not in ("0", "1"):
+        return 2
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    with open(os.devnull, "w") as quiet, contextlib.redirect_stdout(quiet):
+        from youtube_engine.streams import extract_candidates
+        streams = extract_candidates(sys.argv[1], sys.argv[2], sys.argv[3] == "1",
+            audio_language=sys.argv[4] if len(sys.argv) == 5 else "original")
+    print(json.dumps(streams, ensure_ascii=True, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        # Do not put signed media URLs or upstream diagnostics on stderr.
+        sys.exit(1)

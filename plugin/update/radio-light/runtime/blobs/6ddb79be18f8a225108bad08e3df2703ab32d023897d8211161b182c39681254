@@ -1,0 +1,105 @@
+"""One local, ordered playback snapshot. Never store playback URLs or credentials."""
+import json
+from pathlib import Path
+
+from .local_library import LibraryError, LIMITS, MAX_FILE_BYTES, _video, _write
+from .warder_config_paths import config_file
+
+MAX_ITEMS = max(LIMITS.values())
+
+
+class PlaybackQueue:
+    def __init__(self, videos, index=0, kind='favourites'):
+        if kind not in LIMITS:
+            raise LibraryError('Invalid saved playlist source.')
+        if not isinstance(videos, (list, tuple)) or not 1 <= len(videos) <= MAX_ITEMS:
+            raise LibraryError("There is no playable list.")
+        items = []
+        seen = set()
+        for row in videos:
+            data = _video(row)
+            identifier = data["video_id"]
+            if identifier not in seen:
+                seen.add(identifier)
+                items.append({key: data[key] for key in ("video_id", "title", "channel")})
+        if type(index) is not int or not 0 <= index < len(items):
+            raise LibraryError("Invalid saved playlist position.")
+        self.items = items
+        self.index = index
+        self.kind = kind
+
+    @property
+    def current(self):
+        return dict(self.items[self.index])
+
+    def advance(self):
+        if self.index + 1 == len(self.items):
+            return False
+        self.index += 1
+        return True
+
+    def reconcile(self, videos):
+        """Keep the saved order and resume at the next item still in the source."""
+        available = {row["video_id"] for row in videos}
+        kept = []
+        next_index = None
+        for index, row in enumerate(self.items):
+            if row["video_id"] not in available:
+                continue
+            if index >= self.index and next_index is None:
+                next_index = len(kept)
+            kept.append(row)
+        if next_index is None:
+            return None
+        return PlaybackQueue(kept, next_index, self.kind)
+
+    def save(self, path=None):
+        target = _path(path)
+        # Revalidate before persistence, even if an internal caller changes state.
+        snapshot = PlaybackQueue(self.items, self.index, self.kind)
+        _write(target, {"schema": 1, "index": snapshot.index, "kind": snapshot.kind, "videos": snapshot.items})
+
+
+def _path(path):
+    if path is not None:
+        return Path(path)
+    try:
+        return Path(config_file("youtube", "playlist-resume.json", limit=MAX_FILE_BYTES))
+    except OSError:
+        raise LibraryError("Could not access the saved playlist.") from None
+
+
+def load_queue(path=None):
+    target = _path(path)
+    try:
+        with target.open("rb") as f:
+            raw = f.read(MAX_FILE_BYTES + 1)
+        if len(raw) > MAX_FILE_BYTES:
+            raise LibraryError("Invalid saved playlist.")
+        doc = json.loads(raw.decode("utf-8"))
+        if (not isinstance(doc, dict) or set(doc) != {"schema", "index", "kind", "videos"}
+                or type(doc["schema"]) is not int or doc["schema"] != 1):
+            raise LibraryError("Invalid saved playlist.")
+        return PlaybackQueue(doc["videos"], doc["index"], doc["kind"])
+    except FileNotFoundError:
+        return None
+    except LibraryError:
+        raise
+    except (OSError, ValueError, UnicodeError, TypeError):
+        raise LibraryError("Invalid saved playlist.") from None
+
+def clear_queue(kind, path=None):
+    target = _path(path)
+    try:
+        queue = load_queue(target)
+    except LibraryError:
+        # A corrupt private snapshot cannot be classified safely. An explicit
+        # library clear is allowed to discard it without touching other files.
+        queue = None
+    if queue is None or queue.kind == kind:
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise LibraryError("Could not clear the saved playlist.") from None

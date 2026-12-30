@@ -1,0 +1,274 @@
+"""Six native video tiles, using the original Warder Youtube navigation model.
+No tuning or fetching is done by the GUI thread. Page identities remain exact.
+"""
+from pathlib import Path
+from .portal_locale import tr as _portal_tr,row_title,row_subtitle,heading_text
+from html import escape
+from threading import Event,Thread
+from queue import Queue,Empty
+from time import monotonic
+from .youtube_chip_layout import layout_chips,fit_line,title_lines
+
+N=6
+
+def skin(geo,n,folder,suffix):
+    out=[]
+    def pix(key,x,y,w,h,asset=None,z=7):
+        a=' pixmap="%s"'%escape(str(folder/(asset+'-'+suffix+'.png')),quote=True) if asset else ''
+        out.append('<widget name="%s" %s%s zPosition="%d" scale="1" alphatest="blend" />'%(key,geo(x,y,w,h),a,z))
+    def label(key,x,y,w,h,pt,colour='#eeeeee',align='left',z=9,nowrap=False):
+        out.append('<widget name="%s" %s font="Regular;%d" foregroundColor="%s" halign="%s" valign="center" transparent="1" zPosition="%d"%s />'%(key,geo(x,y,w,h),n(pt),colour,align,z,' noWrap="1"' if nowrap else ''))
+    pix('yt_grid_panel',420,162,1452,794,'glass-panel-1452',6)
+    label('yt_grid_count',1590,173,252,52,24,'#d8c394','right')
+    label('yt_grid_heading',442,173,1115,52,30)
+    label('yt_grid_message',448,478,1394,80,30,'#d8c394','center')
+    label('yt_chip_more',1558,179,34,45,24,'#d8c394','center',nowrap=True)
+    out.append('<widget name="yt_settings_list" %s transparent="1" backgroundColor="#080808" backgroundColorSelected="#080808" foregroundColor="#eeeeee" foregroundColorSelected="#ffffff" scrollbarMode="showOnDemand" scrollbarWidth="%d" scrollbarRadius="%d" scrollbarForegroundColor="#b89b56" scrollbarBackgroundColor="#211d16" selectionPixmap="%s" zPosition="8" />'%(geo(436,245,1420,8*86),max(6,n(12)),max(3,n(6)),escape(str(folder/('yt-settings-selected-'+suffix+'.png')),quote=True)))
+    for i in range(7):
+        x=440+i*161
+        pix('yt_chip_bg%d'%i,x,179,156,45,'yt-chip',7)
+        pix('yt_chip_focus%d'%i,x,179,156,45,'yt-chip-selected',8)
+        label('yt_chip%d'%i,x+3,179,150,45,22,'#f1e4c8','center',nowrap=True)
+    for i in range(N):
+        x=440+(i%3)*473;y=242+(i//3)*350
+        pix('yt_card%d'%i,x,y,460,340,'yt-card',7)
+        pix('yt_thumb%d'%i,x+7,y+7,446,251,None,8)
+        label('yt_title%d'%i,x+12,y+258,436,28,23,nowrap=True)
+        label('yt_title2_%d'%i,x+12,y+286,436,28,23,nowrap=True)
+        label('yt_text%d'%i,x+25,y+80,410,150,32,'#d8c394','center')
+        label('yt_channel%d'%i,x+12,y+314,436,25,20,'#d8c394',nowrap=True)
+        pix('yt_focus%d'%i,x,y,460,340,'yt-card-focus',10)
+    return ''.join(out)
+
+class Grid:
+    def __init__(self,screen,Label,Pixmap,ArtSlot,decoder):
+        self.s=screen;self.page=None;self.content=None;self.index=0;self.chip=0;self.chip_offset=0;self.active=False;self.requested=None;self.advance=False;self.advance_to=0;self.prefetch_page=None;self.prefetch_after=0.;self.last_fetched=0.;self.menu_open=False;self.notice_until=0.;self.stop_event=Event();self.thread=None;self.result=Queue();self.key=None;self.paths={};self.seen=set();self.slots=[];self.names=[];self.art_epoch=0;self.slot_ids=[None]*N;self.visibility={};self.geometry={};self.texts={}
+        def add(key,cls):screen[key]=cls();screen[key].hide();self.names.append(key)
+        add('yt_grid_panel',Pixmap)
+        from .layout import PortalList,MultiContentEntryText,RT_HALIGN_LEFT,RT_HALIGN_RIGHT,RT_VALIGN_CENTER
+        from enigma import getDesktop
+        desktop=getDesktop(0).size();scale=min(desktop.width()/1920,desktop.height()/1080,1.0);self.scale=scale
+        class SettingsList(PortalList):
+            def build_row(self,row):
+                n=lambda x:round(x*self.base_scale);h=self.row_h
+                return [row,MultiContentEntryText(pos=(n(24),0),size=(n(810),h),font=0,flags=RT_HALIGN_LEFT|RT_VALIGN_CENTER,text=row_title(row),color=0xeeeeee,color_sel=0xffffff),MultiContentEntryText(pos=(n(855),0),size=(n(510),h),font=2,flags=RT_HALIGN_RIGHT|RT_VALIGN_CENTER,text=row_subtitle(row) or row.badge,color=0xd8c394,color_sel=0xd8c394)]
+        add('yt_settings_list',lambda:SettingsList(round(86*scale),scale));self.settings_page=None
+        for k in ('yt_grid_count','yt_grid_heading','yt_grid_message','yt_chip_more'):add(k,lambda:Label(''))
+        for i in range(7):
+            for k in ('yt_chip_bg','yt_chip_focus'):add(k+str(i),Pixmap)
+            add('yt_chip'+str(i),lambda:Label(''))
+        for i in range(N):
+            for k in ('yt_card','yt_thumb','yt_focus'):add(k+str(i),Pixmap)
+            for k in ('yt_title','yt_title2_','yt_channel','yt_text'):add(k+str(i),lambda:Label(''))
+            self.slots.append(ArtSlot(screen['yt_thumb%d'%i],decoder,lambda:None,wide=True))
+    def enabled(self):
+        p=self.s.portal.page
+        return self.s.youtube_module() and p.id.startswith('yt:')
+    def settings_list(self):return bool(self.page and self.page.id.startswith('yt:settings'))
+    def chips(self):
+        if self.page is None:return ()
+        return tuple(self.page.rows) if self.page.id=='yt:home' or self.page.id in ('yt:subscriptions','yt:channels') and any(r.id=='yt-recent' or r.id.startswith('channel:') for r in self.page.rows) else ()
+    def current_chip(self):
+        c=self.chips();return c[self.chip] if c and 0<=self.chip<len(c) else None
+    def entries(self):return tuple(r for r in self.content.rows if r.id not in ('yt:more','yt:playlist-next')) if self.content else ()
+    def current(self):
+        rows=self.entries();return rows[self.index] if 0<=self.index<len(rows) else None
+    def hide(self):
+        if not self.active:return
+        self.active=False;self.menu_open=False;self.notice_until=0.;self.settings_page=None;self.prefetch_page=None;self.stop_event.set();self.key=None;self.page=None;self.content=None;self.requested=None
+        for slot in self.slots:slot.clear()
+        for k in self.names:self.s[k].hide()
+        self.visibility.clear();self.geometry.clear();self.texts.clear();self.slot_ids=[None]*N
+    def mount(self):
+        p=self.s.portal.page
+        if not self.active or p is not self.page:
+            old=self.page;oldindex=self.advance_to;was_advance=self.advance
+            self.art_epoch+=1;self.active=True;self.page=p;self.chip=0;self.chip_offset=0;self.index=oldindex if was_advance and old and old.active_menu==p.active_menu else 0;self.advance=False;self.requested=None
+            self.content=None if self.chips() else p
+            if self.settings_list() and p.id!='yt:settings':self.index=next((i for i,r in enumerate(p.rows) if r.badge=='✓'),0)
+            elif self.settings_list() and old and old.id.startswith('yt:settings:'):
+                field=old.id.split(':')[-1];key={'quality':'yt-quality','player':'yt-player','audio_language':'yt-audio'}.get(field);self.index=next((i for i,r in enumerate(p.rows) if r.id==key),0)
+            if self.chips():self.fetch()
+        self.paint()
+    def fetch(self):
+        chip=self.current_chip()
+        if not chip or not chip.id.startswith(('cat:','channel:')) and chip.id!='yt-recent':return
+        self.s.portal.worker.cancel();self.s.portal.pending=None
+        self.art_epoch+=1;self.content=None;self.prefetch_page=None;self.prefetch_after=0.;self.last_fetched=0.;self.index=0;self.requested=chip.id;self.s.world_country=(id(self.page),chip.id)
+        self.s.world_target=None
+        self.s.portal.world_browse(chip.id);self.paint()
+    def loaded(self):
+        data=self.s.portal.world_preview
+        if data and data[0] is self.page and data[1]==self.requested:
+            self.content=data[2]
+            if not self.last_fetched:self.last_fetched=monotonic()
+            self.prefetch_after=monotonic()+1.0
+            if self.advance:self.index=min(self.advance_to,len(self.entries())-1);self.advance=False
+        self.paint()
+    def _visible(self,key,value):
+        value=bool(value)
+        if self.visibility.get(key)!=value:
+            self.visibility[key]=value
+            (self.s[key].show if value else self.s[key].hide)()
+    def _text(self,key,value):
+        widget=self.s[key];actual=getattr(widget,'getText',None)
+        try:previous=actual() if callable(actual) else getattr(widget,'text',self.texts.get(key))
+        except Exception:previous=self.texts.get(key)
+        if previous!=value:widget.setText(value)
+        self.texts[key]=value
+    def _place(self,key,x,y,w,h,nowrap=False):
+        native=getattr(self.s[key],'instance',None)
+        if native is None:return
+        signature=(id(native),x,y,w,h,nowrap)
+        if self.geometry.get(key)==signature:return
+        try:
+            from enigma import ePoint,eSize
+            n=lambda v:round(v*self.scale);native.move(ePoint(n(x),n(y)));native.resize(eSize(n(w),n(h)))
+            if nowrap and hasattr(native,'setNoWrap'):native.setNoWrap(True)
+            self.geometry[key]=signature
+        except (ImportError,RuntimeError,TypeError,AttributeError):pass
+    def paint(self):
+        if not self.active:return
+        s=self.s;rows=self.entries();self.index=max(0,min(self.index,len(rows)-1));start=self.index//N*N;visible=rows[start:start+N];chips=self.chips()
+        self._visible('yt_grid_panel',True)
+        if self.settings_list():
+            for k in self.names:
+                if k not in ('yt_grid_panel','yt_grid_heading','yt_settings_list') and not k.startswith('yt_thumb'):self._visible(k,False)
+            if self.key is not None:
+                for slot in self.slots:slot.clear()
+                self.slot_ids=[None]*N;self.key=None;self.stop_event.set()
+            self._text('yt_grid_heading',heading_text(self.page));self._visible('yt_grid_heading',True)
+            widget=s['yt_settings_list']
+            if self.settings_page is not self.page:widget.set_rows(rows);self.settings_page=self.page
+            move=getattr(widget,'moveToIndex',None) or getattr(widget,'move',None)
+            if callable(move) and widget.getSelectedIndex()!=self.index:move(self.index)
+            if getattr(widget,'focus_active',None)!=(s.focus=='yt_tiles'):widget.set_focus_active(s.focus=='yt_tiles')
+            self._visible('yt_settings_list',True);self._text('key_green',_portal_tr('Otvoriť' if s.focus=='nav' else 'Potvrdiť'));self._text('key_blue','');self._text('key_yellow','');return
+        self._visible('yt_settings_list',False);self.settings_page=None
+        more=self.has_more();reported=len(rows);suffix='+' if more else ''
+        self._text('yt_grid_count','%d / %d%s  •  %d%s'%(start//N+1,max(1,(reported+N-1)//N),suffix,reported,suffix) if rows else '');self._visible('yt_grid_count',True)
+        self._text('yt_grid_heading',heading_text(self.page));self._visible('yt_grid_heading',not chips)
+        self.chip_offset,slots,before,after=layout_chips([c.title for c in chips],self.chip,self.chip_offset)
+        fitted={i:(j,x,w) for i,(j,x,w) in enumerate(slots)}
+        for i in range(7):
+            fit=fitted.get(i);j,x,w=fit if fit else (0,0,0);item=chips[j] if fit else None
+            for k in ('yt_chip','yt_chip_bg'):self._visible(k+str(i),item)
+            self._visible('yt_chip_focus'+str(i),item and j==self.chip)
+            if item:
+                for k in ('yt_chip_bg','yt_chip_focus'):self._place(k+str(i),x,179,w,45)
+                self._place('yt_chip'+str(i),x+5,179,w-10,45,True)
+            self._text('yt_chip'+str(i),fit_line(item.title,w-14,22) if item else '')
+        self._text('yt_chip_more','‹›' if before and after else '‹' if before else '›' if after else '')
+        self._visible('yt_chip_more',before or after)
+        message=s.portal.error or ('Načítavam…' if s.portal.pending and not rows else 'Pridajte kanál cez MENU pri videu.' if self.page.id=='yt:channels' and not chips else 'Žiadne dostupné videá')
+        if rows and s.portal.error:self._text('notice','Ďalšiu stránku sa nepodarilo načítať')
+        elif rows and monotonic()>=self.notice_until and self.page.id in ('yt:home','yt:subscriptions','yt:channels'):self._text('notice','Načítané: %d videí%s'%(len(rows),' • načítavam ďalšie…' if more and s.portal.pending else ''))
+        self._text('yt_grid_message',_portal_tr(message));self._visible('yt_grid_message',not rows)
+        # Appending source pages replaces the Page object but not its first six
+        # rows. The display epoch only changes on an actual new browse or page
+        # navigation, so existing native pixmaps never blank on append.
+        key=(self.art_epoch,start)
+        if key!=self.key:
+            self.stop_event.set();self.stop_event=Event();self.key=key;self.paths={};self.seen=set()
+            for slot in self.slots:slot.clear()
+            self.slot_ids=[None]*N
+        for i in range(N):
+            item=visible[i] if i<len(visible) else None;ident=item.id if item else None
+            if self.slot_ids[i]!=ident:
+                self.slots[i].clear();self.slot_ids[i]=ident
+            for k in ('yt_card','yt_channel'):self._visible(k+str(i),item)
+            video=bool(item and item.id.startswith('video:'))
+            self._visible('yt_title'+str(i),video);self._visible('yt_title2_'+str(i),video);self._visible('yt_text'+str(i),item and not video)
+            self._visible('yt_focus'+str(i),item and s.focus=='yt_tiles' and start+i==self.index)
+            if item:
+                line1,line2=title_lines(item.title);self._text('yt_title'+str(i),line1);self._text('yt_title2_'+str(i),line2);self._text('yt_text'+str(i),item.title);self._text('yt_channel'+str(i),fit_line(item.subtitle,426,20))
+                path=self.paths.get(item.id,'')
+                if path and self.slots[i].path!=path:self.slots[i].load(path)
+        self._text('key_green',_portal_tr('Prehrať' if s.focus=='yt_tiles' and self.current() and self.current().id.startswith('video:') else 'Vybrať kategóriu' if s.focus=='yt_chips' else 'Otvoriť'))
+        self._text('key_yellow',_portal_tr('História'));self._text('key_blue',_portal_tr('Hľadať'))
+    def tick(self):
+        while True:
+            try:key,ident,path=self.result.get_nowait()
+            except Empty:break
+            if self.active and key==self.key:self.paths[ident]=path;self.paint()
+        if not self.active or not self.content or self.menu_open:return
+        # Start immediately, even while the left menu is selected. Continue one
+        # provider page at a time; stop on rejection, exit, or real exhaustion.
+        if self.page.id=='yt:home' and self.has_more() and not self.s.portal.pending and self.prefetch_page is not self.content and monotonic()>=self.prefetch_after and self.s.search_preview is None and getattr(self.s,'shown',True) and getattr(self.s.session,'current_dialog',self.s) is self.s:
+            self.more(advance=False)
+        elif self.page.id!='yt:home' and self.s.focus=='yt_tiles' and self.chips() and self.has_more() and self.index//N>=max(0,(len(self.entries())-1)//N-1) and not self.s.portal.pending and self.prefetch_page is not self.content:
+            self.more(advance=False)
+        if self.thread and self.thread.is_alive():return
+        start=self.index//N*N;rows=tuple(x for x in self.entries()[start:start+N] if x.id.startswith('video:') and x.id not in self.seen)
+        if not rows:return
+        self.seen.update(x.id for x in rows);key=self.key;stop=self.stop_event;ctl=self.s.portal.controller;page=self.content
+        def run():
+            try:ctl.row_logos(page,rows,stop,lambda ident,path:self.result.put((key,ident,path)))
+            except Exception:pass
+        self.thread=Thread(target=run,daemon=True,name='warder-youtube-grid-art');self.thread.start()
+    def move(self,direction):
+        s=self.s;rows=self.entries();chips=self.chips()
+        if s.focus=='nav':
+            if direction=='right':s.focus='yt_tiles' if rows else 'yt_chips' if chips else 'nav'
+            else:return False
+        elif s.focus=='yt_chips':
+            if direction=='down' and rows:s.focus='yt_tiles';self.index=0
+            elif direction in ('left','right') and chips:self.chip=(self.chip+(1 if direction=='right' else -1))%len(chips)
+        elif s.focus=='yt_tiles':
+            if self.settings_list():
+                if direction=='left':s.focus='nav'
+                elif direction in ('up','down'):self.index=max(0,min(self.index+(1 if direction=='down' else -1),len(rows)-1))
+                s.render_nav();self.paint();return True
+            if direction=='left' and self.index%3==0:s.focus='nav'
+            elif direction=='up' and self.index<3 and chips:s.focus='yt_chips'
+            else:
+                delta={'left':-1,'right':1,'up':-3,'down':3}[direction];target=self.index+delta
+                if target>=len(rows) and direction in ('right','down'):self.more()
+                elif target>=0:self.index=min(target,len(rows)-1)
+        else:return False
+        s.render_nav();self.paint();return True
+    def page_move(self,delta):
+        rows=self.entries();target=self.index+delta*(8 if self.settings_list() else N)
+        if target>=len(rows) and delta>0 and not self.settings_list():self.more()
+        elif rows:self.index=max(0,min(target,len(rows)-1))
+        self.paint()
+    def pause_menu(self):
+        self.menu_open=True
+        # A continuation can finish while the native MENU is open, replacing
+        # the page identity captured by an exact save/delete action. Freeze
+        # the committed grid snapshot, without discarding its cursor.
+        s=self.s
+        if self.content is not None and self.prefetch_page is self.content and s.portal.pending:
+            s.portal.worker.cancel();s.portal.pending=None;self.advance=False;self.prefetch_page=None
+    def resume_menu(self):
+        self.menu_open=False;self.prefetch_after=monotonic()+1.
+    def has_more(self):
+        return next((x for x in self.content.rows if x.id in ('yt:more','yt:playlist-next')),None) if self.content else None
+    def more(self,advance=True):
+        if not self.content:return
+        if self.s.portal.pending:
+            if advance and self.prefetch_page is self.content:
+                self.advance=True;self.advance_to=0 if self.has_more() and self.has_more().id=="yt:playlist-next" else len(self.entries())
+            return
+        more=self.has_more()
+        if more:
+            self.advance=advance;self.advance_to=0 if more.id=="yt:playlist-next" else len(self.entries());self.prefetch_page=self.content
+            self.s.portal.world_station(more.id) if self.chips() else self.s.portal.choose(more.id,'row')
+    def select(self):
+        s=self.s
+        if s.focus=='yt_chips':
+            chip=self.current_chip()
+            if chip and chip.id in ('yt-categories','yt-account'):s.portal.choose(chip.id,'row')
+            else:
+                if chip and self.requested!=chip.id:self.fetch()
+                s.focus='yt_tiles';self.paint()
+            return True
+        if s.focus=='yt_tiles':
+            item=self.current()
+            if item and item.enabled and s.portal.pending and self.prefetch_page is self.content:
+                s.portal.worker.cancel();s.portal.pending=None;self.advance=False;self.prefetch_page=None;self.prefetch_after=monotonic()+2.
+            if item and item.enabled and not s.portal.pending:
+                if self.chips():s.portal.world_station(item.id)
+                else:s.portal.choose(item.id,'row')
+            return True
+        return False

@@ -1,0 +1,127 @@
+"""Standalone Radio 0.2.27 saver geometry, in the approved Portal palette."""
+from .portal_locale import tr as _portal_tr
+from html import escape
+from datetime import datetime
+from pathlib import Path
+from Components.ActionMap import ActionMap
+from Components.Label import Label
+from Components.Pixmap import Pixmap
+from Screens.Screen import Screen
+from enigma import eTimer,getDesktop,ePicLoad
+from .infobar.infobar import ArtSlot
+
+# Original six panels and movable fields; black background never moves.
+PANELS={
+    'clockbox':(488,748,835,68),
+    'playingbox':(488,236,330,48),
+    'stationbox':(488,304,835,109),
+    'artbox':(488,438,280,280),
+    'songbox':(788,438,535,179),
+    'spectrumbox':(788,640,535,79),
+}
+PIXMAPS=('logo','cover','spectrum')+tuple(PANELS)
+LABELS=('date','time','head','station','group','artist_caption','artist','track_caption','song')
+
+def bounded_motion(offset,direction,step=(7,5),limit=(90,60)):
+    new_offset,new_direction=[],[]
+    for coordinate,velocity,stride,bound in zip(offset,direction,step,limit):
+        proposed=coordinate+velocity*stride
+        if proposed>=bound:proposed,velocity=bound,-1
+        elif proposed<=-bound:proposed,velocity=-bound,1
+        new_offset.append(proposed);new_direction.append(velocity)
+    return tuple(new_offset),tuple(new_direction)
+
+def saver_skin(width,height):
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f);suffix='fhd' if width>=1600 else 'hd'
+    root=Path(__file__).parent/'ui'
+    out=['<screen name="WarderRadioSaver" position="center,center" size="%d,%d" flags="wfNoBorder" backgroundColor="#000000">'%(n(1920),n(1080))]
+    positions={}
+    def widget(name,box,font=24,colour='#e9e9e9',z=3):
+        x,y,w,h=positions[name]=tuple(n(v) for v in box)
+        geo='position="%d,%d" size="%d,%d"'%(x,y,w,h)
+        if name in PIXMAPS:
+            path=' pixmap="%s"'%escape(str(root/f'radio-saver-{name}-{suffix}.png'),quote=True) if name in PANELS else ''
+            out.append('<widget name="%s" %s%s scale="1" alphatest="blend" zPosition="%d" />'%(name,geo,path,z))
+        else:
+            out.append('<widget name="%s" %s font="Regular;%d" foregroundColor="%s" transparent="1" valign="center" noWrap="1" zPosition="%d" />'%(name,geo,n(font),colour,z))
+    for name,box in PANELS.items():widget(name,box,z=1)
+    gold='#d8c394';muted='#b89b56'
+    widget('date',(505,759,440,46),19,gold)
+    widget('time',(955,757,350,48),30)
+    widget('head',(517,243,290,32),22,gold)
+    widget('logo',(511,316,128,84))
+    widget('station',(659,320,640,44),29)
+    widget('group',(659,368,640,34),21,muted)
+    widget('cover',(498,448,260,260))
+    widget('artist_caption',(812,448,492,27),17,muted)
+    widget('artist',(812,477,492,50),27)
+    widget('track_caption',(812,537,492,27),17,muted)
+    widget('song',(812,562,492,44),26)
+    widget('spectrum',(802,649,506,61))
+    return ''.join(out)+'</screen>',positions,f
+
+class RadioSaver(Screen):
+    def __init__(self,session,bg):
+        d=getDesktop(0).size();self.skin,self.positions,self.factor=saver_skin(d.width(),d.height())
+        Screen.__init__(self,session);self.bg=bg;self.offset=(0,0);self.direction=(1,1);self.closed_saver=False
+        for k in LABELS:self[k]=Label('')
+        for k in PIXMAPS:self[k]=Pixmap()
+        for k in ('cover','logo','spectrum'):self[k].hide()
+        self.cover=ArtSlot(self['cover'],ePicLoad,lambda:None);self.logo=ArtSlot(self['logo'],ePicLoad,lambda:None)
+        keys=['ok','cancel','up','down','left','right','red','green','yellow','blue','menu','showEventInfo','pageUp','pageDown','chplus','chminus','instantRecord']+[str(i) for i in range(10)]
+        self['actions']=ActionMap(['OkCancelActions','DirectionActions','ColorActions','MenuActions','NavigationActions','NumberActions','InfobarEPGActions','InfobarInstantRecord'],{k:self.close for k in keys},-20)
+        self.timer=eTimer();self.timer.callback.append(self.tick)
+        self.spectrum_timer=eTimer();self.spectrum_timer.callback.append(self.spectrum_tick)
+        self.frame=0;self.frame_direction=1;self.frames={};self.spectrum_failures=0
+        self.onLayoutFinish.append(self.opened);self.onClose.append(self.stop)
+    def owned(self):
+        from .radio_adapter.background import same
+        bg=self.bg
+        try:return bool(bg.confirmed and bg.action and same(bg.nav.getCurrentlyPlayingServiceReference(),bg.ref))
+        except Exception:return False
+    def opened(self):
+        self.tick()
+        if not self.closed_saver:self.timer.start(1000,False);self.spectrum_timer.start(100,True)
+    def spectrum_tick(self):
+        if self.closed_saver:return
+        if not self.owned() or not getattr(self,'shown',True):self['spectrum'].hide();self.spectrum_timer.start(500,True);return
+        widget=self['spectrum']
+        if getattr(widget,'instance',None) is None:self.spectrum_timer.start(500,True);return
+        try:
+            from Tools.LoadPixmap import LoadPixmap
+            pix=self.frames.get(self.frame)
+            if pix is None:
+                pix=LoadPixmap(str(Path(__file__).parent/'ui'/'radio-saver-spectrum'/('frame-%02d.png'%self.frame)),cached=False)
+                if pix is None:raise ValueError('spectrum asset missing')
+                self.frames[self.frame]=pix
+            widget.instance.setPixmap(pix);widget.show();self.spectrum_failures=0
+            self.frame+=self.frame_direction
+            if self.frame>=48:self.frame_direction,self.frame=-1,46
+            elif self.frame<0:self.frame_direction,self.frame=1,1
+            self.spectrum_timer.start(100,True)
+        except Exception:
+            widget.hide();self.spectrum_failures+=1
+            if self.spectrum_failures<3:self.spectrum_timer.start(1000,True)
+    def tick(self):
+        if not self.owned():self.close();return
+        bg=self.bg;v=bg.view;d=datetime.now()
+        selection=bg.action.selection
+        row=next((x for x in selection.rows if x.id==selection.selected_id),None) if selection else None
+        self['date'].setText(d.strftime('%A  %d. %B %Y'));self['time'].setText(d.strftime('%H:%M:%S'))
+        self['head'].setText(_portal_tr('Práve hrá rádio'));self['station'].setText(bg.action.title)
+        self['group'].setText(row.subtitle if row and row.subtitle else selection.heading if selection else '')
+        self['artist_caption'].setText('Interpret');self['track_caption'].setText('Skladba')
+        self['artist'].setText(v.artist if v and v.artist else _portal_tr('Čakám na informácie o skladbe'))
+        self['song'].setText(v.title if v and v.title else '')
+        for slot,path in ((self.cover,v.cover if v else ''),(self.logo,bg.logo or '')):
+            if slot.path!=path and getattr(slot.widget,'instance',None) is not None:slot.load(path)
+        self.offset,self.direction=bounded_motion(self.offset,self.direction)
+        try:
+            from enigma import ePoint
+            dx,dy=(round(v*self.factor) for v in self.offset)
+            for k,(x,y,_,_) in self.positions.items():
+                if getattr(self[k],'instance',None) is not None:self[k].instance.move(ePoint(x+dx,y+dy))
+        except (ImportError,RuntimeError,AttributeError):pass
+    def stop(self):
+        self.closed_saver=True;self.timer.stop();self.spectrum_timer.stop()
+        self.cover.clear();self.logo.clear();self.frames.clear()

@@ -1,0 +1,29 @@
+"""Verified Czech identity, with separate EPG and artwork associations."""
+_CT = {
+    "ct:ct1": ("CH_1", ("1:0:19:1F41:CA1:3:EB0000:0:0:0:", "1:0:1:1F41:CA1:3:EB0000:0:0:0:",
+                        "1:0:1F:481:76C0:16E:A00000:0:0:0:")),
+    "ct:ct2": ("CH_2", ("1:0:19:1F42:CA1:3:EB0000:0:0:0:", "1:0:1:1F42:CA1:3:EB0000:0:0:0:",
+                        "1:0:19:484:76C0:16E:A00000:0:0:0:", "1:0:1F:484:76C0:16E:A00000:0:0:0:")),
+    "tvg:cz:bidi8yaoxl4vbi": ("CH_24", ("1:0:19:1F43:CA1:3:EB0000:0:0:0:",
+                                       "1:0:1:1F43:CA1:3:EB0000:0:0:0:",
+                                       "1:0:19:482:76C0:16E:A00000:0:0:0:",
+                                       "1:0:1F:482:76C0:16E:A00000:0:0:0:")),
+    "ct:decko": ("CH_5", ("1:0:19:1F45:CA1:3:EB0000:0:0:0:", "1:0:1:1F45:CA1:3:EB0000:0:0:0:")),
+    "ct:sport": ("CH_4", ("1:0:19:1F44:CA1:3:EB0000:0:0:0:", "1:0:1:1F44:CA1:3:EB0000:0:0:0:")),
+}
+
+
+def picon_refs(row):
+    key, _, _, meta = row
+    if meta.get("country") != "Česko" or meta.get("camera"):
+        return ()
+    match = _CT.get(key)
+    return match[1] if match and meta.get("ct_id") == match[0] else ()
+
+
+def dvb_ref(row):
+    # Image branding may be reused across regional versions, EPG may not.
+    if row[0] == "tvg:cz:bidi8yaoxl4vbi":
+        refs = picon_refs(row)
+        return refs[0] if refs else None
+    return None

@@ -1,0 +1,359 @@
+"""Native tags and bounded ICY fallback adapted from FullHDGlass radio metadata.
+Only worker threads read network streams; no GUI or navigation calls here.
+"""
+import html
+import http.client
+import re
+import ssl
+import threading
+import time
+from urllib.request import Request, build_opener, HTTPHandler, HTTPSHandler
+from .model import stream_url, search_key
+
+def clean(value):
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", html.unescape(value or "")).split())[:1024]
+
+def station_charset(station):
+    """Legacy byte fallback only; valid UTF-8 always takes priority."""
+    group = (station or {}).get('group', '').casefold()
+    return 'cp1250' if group in ('slovensko', 'čechy', 'cesko', 'česko') else None
+
+def repair_legacy_pair(artist, title, legacy_charset=None):
+    """Recover reversible Central European file tags with strong damage signs.
+
+    A fraction embedded in a word plus multiple changed characters is required.
+    A lone French accent, a real fraction, or already correct Unicode is retained.
+    This also handles a server sending already damaged text as valid UTF-8.
+    """
+    if legacy_charset != 'cp1250':
+        return artist, title
+    text = artist + '\n' + title
+    if not re.search(r'[^\W\d_]¾[^\W\d_]', text):
+        return artist, title
+    try:
+        repaired = text.encode('cp1252').decode('cp1250')
+    except UnicodeError:
+        return artist, title
+    if sum(a != b for a, b in zip(text, repaired)) < 2:
+        return artist, title
+    return tuple(repaired.split('\n', 1))
+
+def split_stream(value):
+    text=' '.join(str(value or '').split())
+    # Receiver-proven file tag: NN - Title - Artist. Do not strip years,
+    # alphanumeric act names, or numbers without two actual delimiters.
+    numbered=re.fullmatch(r'\d{1,3}\s+[-–—]\s+(.+)\s+[-–—]\s+([^-–—]+)',text)
+    if numbered:
+        return numbered.group(2).strip(),numbered.group(1).strip()
+    for separator in (' - ',' – ',' — ',': '):
+        if separator in text:
+            artist,title=(part.strip() for part in text.split(separator,1))
+            if artist and title:return repair_pair(artist,title)
+    # Some ICY tags omit spaces around the separator. Require full phrases
+    # on both sides so a lone hyphenated artist (Jay-Z/Jean-Michel Jarre)
+    # never becomes a made-up song. Existing spaced formats take priority.
+    for separator in ('-','–','—'):
+        if text.count(separator)==1:
+            artist,title=(v.strip() for v in text.split(separator,1))
+            if len(artist.split())>=2 and len(title.split())>=2:
+                return repair_pair(artist,title)
+    return '',''
+
+def repair_pair(artist,title):
+    artist,title=str(artist or '').strip(),str(title or '').strip()
+    if re.fullmatch(r'\d{1,3}',artist) and any(s in title for s in (' - ',' – ',' — ')):
+        return split_stream(artist+' - '+title)
+    tagged=re.fullmatch(r'\d{1,3}_\s*(\S+(?:\s+\S+)+)',artist)
+    if tagged:artist=tagged.group(1)
+    return artist,title
+
+def align_icy_to_native(icy_artist, icy_title, native_artist='', native_title=''):
+    """Correct a reversed broadcaster pair only with two matching native tags.
+
+    Some stations send StreamTitle as 'Title - Artist', although the ordinary
+    convention is 'Artist - Title'. Guessing from punctuation or word counts
+    would corrupt legitimate data. A corroborated native pair is safe.
+    """
+    if not (icy_artist and icy_title and native_artist and native_title):
+        return icy_artist, icy_title
+    def key(value):
+        return search_key(clean(value))
+    if (key(icy_artist) == key(native_title)
+            and key(icy_title) == key(native_artist)
+            and not (key(icy_artist) == key(native_artist)
+                     and key(icy_title) == key(native_title))):
+        return icy_title, icy_artist
+    return icy_artist, icy_title
+
+
+def align_icy_to_catalogue(icy_artist, icy_title, catalogue_artist, catalogue_title):
+    """Allow a correction only if a verified catalogue recording matches reverse.
+
+    The cover worker already performs a catalogue lookup, so this introduces
+    no extra network requests and does not guess from names or punctuation.
+    """
+    if not all((icy_artist, icy_title, catalogue_artist, catalogue_title)):
+        return icy_artist, icy_title
+    from .song_identity import identity_options
+    confirmed = identity_options(catalogue_artist, catalogue_title)
+    original = identity_options(icy_artist, icy_title)
+    reversed_pair = identity_options(icy_title, icy_artist)
+    if confirmed.intersection(reversed_pair) and not confirmed.intersection(original):
+        return icy_title, icy_artist
+    return icy_artist, icy_title
+
+
+def split_song(value):
+    return split_stream(clean(value))
+
+def parse_icy(payload, legacy_charset=None, declared_charset=None):
+    try:
+        text = payload.rstrip(b"\x00").decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+        for charset in (declared_charset, legacy_charset, 'cp1252'):
+            if not charset:
+                continue
+            try:
+                text = payload.rstrip(b"\x00").decode(charset)
+                break
+            except (UnicodeError, LookupError):
+                pass
+        if text is None:
+            text = payload.rstrip(b"\x00").decode('cp1252', 'replace')
+    match = re.search(r"StreamTitle\s*=\s*(['\"])(.*?)\1\s*(?:;|$)", text, re.I | re.S)
+    text = clean(match.group(2)) if match else ""
+    parsed = split_song(text)
+    artist, title = parsed if all(parsed) else ("", text)
+    return repair_legacy_pair(artist, title, legacy_charset)
+
+class _IcyStatusLine:
+    """Translate only the legacy successful SHOUTcast status line.
+    All ordinary HTTP status validation remains in the standard library.
+    """
+    def __init__(self, stream):
+        self.stream = stream
+        self.first = True
+
+    def readline(self, *args):
+        line = self.stream.readline(*args)
+        if self.first:
+            self.first = False
+            if re.fullmatch(rb"ICY 200 OK\r?\n", line, re.I):
+                return b"HTTP/1.0 200 OK\r\n"
+        return line
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+class _IcyResponse(http.client.HTTPResponse):
+    def _read_status(self):
+        original = self.fp
+        translated = _IcyStatusLine(original)
+        self.fp = translated
+        try:
+            return super()._read_status()
+        finally:
+            # Invalid HTTP may close the stream; don't resurrect it.
+            if self.fp is translated:
+                self.fp = original
+
+
+class _IcyHTTPConnection(http.client.HTTPConnection):
+    response_class = _IcyResponse
+
+
+class _IcyHTTPSConnection(http.client.HTTPSConnection):
+    response_class = _IcyResponse
+
+
+class _IcyHTTPHandler(HTTPHandler):
+    def http_open(self, request):
+        return self.do_open(_IcyHTTPConnection, request)
+
+
+class _IcyHTTPSHandler(HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(_IcyHTTPSConnection, request, context=self._context)
+
+
+def _open_icy(request, timeout):
+    return build_opener(_IcyHTTPHandler(), _IcyHTTPSHandler(
+        context=ssl.create_default_context())).open(request, timeout=timeout)
+
+
+def _positive_number(value, maximum):
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, str) and not re.fullmatch(r"[0-9]{1,9}", value.strip()):
+        return 0
+    if not isinstance(value, (str, int)):
+        return 0
+    try:
+        value = int(value)
+        return value if 0 < value <= maximum else 0
+    except (ValueError, TypeError, OverflowError):
+        return 0
+
+
+def _header_quality(headers):
+    # Current connection advertisements, NOT measured decoder values.
+    media_type = str(headers.get("content-type", "")).split(";", 1)[0].strip().lower()
+    codec = {"audio/mpeg": "MPEG audio", "audio/mp3": "MP3",
+             "audio/aac": "AAC", "audio/aacp": "AAC+",
+             "audio/flac": "FLAC", "audio/x-flac": "FLAC",
+             "audio/opus": "Opus"}.get(media_type, "")
+    bitrate = _positive_number(headers.get("icy-br"), 10000)
+    # Don't assume a playlist, video or HTML response describes audio.
+    if not media_type.startswith("audio/") and not headers.get("icy-metaint"):
+        return "", 0
+    return codec, bitrate
+
+
+def stream_quality(info, constants, icy=("", 0)):
+    """Read actual native stream tags first. Clearly mark advertised fallbacks."""
+    codec = ""
+    if info is not None:
+        try:
+            key = getattr(constants, "sTagAudioCodec", None)
+            if key is not None:
+                codec = clean(info.getInfoString(key))[:40]
+                if codec.casefold() in ("n/a", "unknown", "none", "-1", "unknown codec"):
+                    codec = ""
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            pass
+    if codec:
+        folded = codec.casefold()
+        if "layer 3" in folded or "layer iii" in folded or folded == "mp3":
+            codec = "MP3"
+        elif "he-aac" in folded or "aac+" in folded:
+            codec = "HE-AAC"
+        elif "aac" in folded:
+            codec = "AAC"
+        elif "vorbis" in folded:
+            codec = "Vorbis"
+        elif "opus" in folded:
+            codec = "Opus"
+        elif "flac" in folded:
+            codec = "FLAC"
+    elif icy[0]:
+        codec = icy[0] + " (ICY)"
+    rate = 0
+    approximate = False
+    if info is not None:
+        for name in ("sTagBitrate", "sTagNominalBitrate"):
+            try:
+                key = getattr(constants, name, None)
+                value = _positive_number(info.getInfo(key), 10_000_000) if key is not None else 0
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                value = 0
+            if value >= 1000:
+                rate = (value + 500) // 1000
+                approximate = name == "sTagNominalBitrate"
+                break
+    parts = [codec] if codec else []
+    if rate:
+        parts.append(("%s%d kbps" % ("≈ " if approximate else "", rate)))
+    elif icy[1]:
+        parts.append("%d kbps (ICY)" % icy[1])
+    return " · ".join(parts)
+
+
+def fetch_icy(url, opener=None, clock=time.monotonic, legacy_charset=None):
+    """Keep the original two-field API used by existing callers."""
+    return fetch_icy_result(url, opener, clock, legacy_charset)[:2]
+
+
+def fetch_icy_result(url, opener=None, clock=time.monotonic, legacy_charset=None):
+    url = stream_url(url)
+    if opener is None:
+        opener = _open_icy
+    request = Request(url, headers={"Icy-MetaData": "1", "User-Agent": "Radio-Warder-Evolution", "Connection": "close"})
+    with opener(request, timeout=3.0) as response:
+        quality = _header_quality(response.headers)
+        try:
+            interval = int(response.headers.get("icy-metaint", "0"))
+        except (ValueError, TypeError):
+            return ("", "") + quality
+        if not 0 < interval <= 256 * 1024:
+            return ("", "") + quality
+        deadline = clock() + 6.0
+        def read_exact(count):
+            chunks = []
+            while count:
+                if clock() > deadline:
+                    raise TimeoutError("Radio metadata read deadline exceeded")
+                chunk = response.read(min(count, 4096))
+                if not chunk:
+                    raise EOFError("Radio metadata stream ended")
+                chunks.append(chunk)
+                count -= len(chunk)
+            return b"".join(chunks)
+        read_exact(interval)
+        size = read_exact(1)[0] * 16
+        declared = response.headers.get('icy-charset')
+        if not declared:
+            match = re.search(r'charset\s*=\s*[\"\']?([\w-]+)', response.headers.get('content-type', ''), re.I)
+            declared = match.group(1) if match else None
+        song = parse_icy(read_exact(size), legacy_charset, declared) if size else ("", "")
+        return song + quality
+
+class IcyMonitor:
+    """One worker, at most one bounded read every 15 seconds, station-owned data."""
+    def __init__(self, fetch=fetch_icy_result, clock=time.monotonic):
+        self.fetch, self.clock = fetch, clock
+        self.lock = threading.Lock()
+        self.url, self.result = '', ('', '')
+        self.quality = ('', 0)
+        self.legacy_charset = None
+        self.generation, self.next_check = 0, 0.0
+        self.busy = self.closed = False
+
+    def clear(self):
+        with self.lock:
+            self.generation += 1
+            self.url, self.result, self.next_check = '', ('', ''), 0.0
+            self.quality = ('', 0)
+            self.legacy_charset = None
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.generation += 1
+            self.url, self.result = '', ('', '')
+            self.quality = ('', 0)
+            self.legacy_charset = None
+
+    def song(self, url, legacy_charset=None):
+        with self.lock:
+            if self.closed:
+                return '', ''
+            if (url, legacy_charset) != (self.url, self.legacy_charset):
+                self.generation += 1
+                self.url, self.result, self.next_check = url, ('', ''), 0.0
+                self.quality = ('', 0)
+                self.legacy_charset = legacy_charset
+            if not self.busy and self.clock() >= self.next_check:
+                self.busy = True
+                self.next_check = self.clock() + 15.0
+                generation = self.generation
+                def work():
+                    try:
+                        result = self.fetch(url, legacy_charset=legacy_charset) if legacy_charset else self.fetch(url)
+                    except Exception:
+                        result = ('', '')
+                    with self.lock:
+                        if not self.closed and generation == self.generation and url == self.url:
+                            self.result = result[:2]
+                            if len(result) == 4:
+                                self.quality = result[2:]
+                        self.busy = False
+                threading.Thread(target=work, name='WarderRadioMetadata', daemon=True).start()
+            return self.result
+
+    def parameters(self, url, legacy_charset=None):
+        with self.lock:
+            if self.closed or (url, legacy_charset) != (self.url, self.legacy_charset):
+                return "", 0
+            return self.quality

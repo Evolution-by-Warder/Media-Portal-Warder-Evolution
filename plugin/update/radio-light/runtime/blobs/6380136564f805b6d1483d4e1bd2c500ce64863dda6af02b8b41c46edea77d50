@@ -1,0 +1,74 @@
+"""Read-only decoder-0 preview information, never tune or alter user settings."""
+from dataclasses import dataclass
+from time import time,localtime,strftime
+import re,os
+@dataclass(frozen=True)
+class LiveInfo:
+ reference:str=''
+ name:str=''
+ picon:str=''
+ video:bool=False
+ now_title:str=''
+ now_time:str=''
+ next_title:str=''
+ next_time:str=''
+
+def clean(value,limit=220):
+ return ' '.join(''.join(c for c in str(value or '') if ord(c)>=32 and ord(c)!=127 and c not in '\x86\x87').split())[:limit]
+def event_fields(event,now,following=False):
+ try:
+  start=event.getBeginTime();duration=event.getDuration();end=start+duration
+  if not (type(start) is int and type(duration) is int and 0<duration<=7*86400 and (start>=now-120 if following else start<=now<end)):return '', ''
+  title=clean(event.getEventName())
+  return (title,strftime('%H:%M',localtime(start))+' – '+strftime('%H:%M',localtime(end))) if title else ('','')
+ except Exception:return '', ''
+def exact_picon(reference):
+ # Native path resolver, exact DVB identity only. No name-based guesses or network.
+ key='_'.join(reference.split(':',10)[:10]);path=''
+ try:
+  from Components.Renderer.Picon import findPicon
+  path=findPicon(key)
+ except Exception:pass
+ if not path:
+  try:
+   from Components.Renderer.Picon import getPiconName
+   path=getPiconName(reference)
+  except Exception:pass
+ if isinstance(path,str) and os.path.basename(path).lower()==(key+'.png').lower() and os.path.isfile(path):return path
+ return ''
+def snapshot(nav,prior=None,lookup=exact_picon,now=None):
+ try:
+  now=int(time() if now is None else now);ref=nav.getCurrentlyPlayingServiceReference()
+  if not ref:return LiveInfo()
+  ident=ref.toString();fields=ident.split(':',10)
+  if len(fields)!=11 or fields[0]!='1' or any(not re.fullmatch(r'[0-9A-Fa-f]+',v) for v in fields[:10]) or fields[10] or ref.getPath():return LiveInfo()
+  service=nav.getCurrentService();info=service and service.info()
+  if not info:return LiveInfo()
+  name=clean(info.getName(),100)
+  video=False
+  try:
+   from enigma import iServiceInformation
+   video=info.getInfo(iServiceInformation.sVideoWidth)>0 and info.getInfo(iServiceInformation.sVideoHeight)>0
+  except Exception:pass
+  picon=prior.picon if prior and prior.reference==ident and prior.picon and os.path.isfile(prior.picon) else lookup(ident)
+  def get_event(index):
+   try:return info.getEvent(index)
+   except Exception:return None
+  ev0,ev1=get_event(0),get_event(1)
+  a,b=event_fields(ev0,now);c,d=event_fields(ev1,now,True)
+  if not a or not c:
+   try:
+    from enigma import eEPGCache
+    cache=eEPGCache.getInstance()
+    if not a:ev0=cache.lookupEventTime(ref,-1,0);a,b=event_fields(ev0,now)
+    if not c and ev0 and a:ev1=cache.lookupEventTime(ref,ev0.getBeginTime()+ev0.getDuration(),0);c,d=event_fields(ev1,now,True)
+   except Exception:pass
+  if a and c:
+   try:
+    if ev1.getBeginTime()<ev0.getBeginTime()+ev0.getDuration():c,d="",""
+   except Exception:c,d="",""
+  # Reject a retune which occurred while the metadata was being collected.
+  current=nav.getCurrentlyPlayingServiceReference()
+  if not current or current.toString()!=ident:return LiveInfo()
+  return LiveInfo(ident,name,picon,video,a,b,c,d)
+ except Exception:return LiveInfo()

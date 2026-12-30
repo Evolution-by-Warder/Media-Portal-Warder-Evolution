@@ -1,0 +1,358 @@
+"""Real radio catalogue adapter with no native UI or playback ownership."""
+from ..portal_locale import tr as _portal_tr,country_text,heading_text
+from hashlib import sha256
+from dataclasses import replace
+from pathlib import Path
+from threading import RLock,Event
+import os,stat
+from ..model import Page, Item, Action, MediaSource, DeleteRecording, PlaybackSelection
+from .radio_runtime.radio_browser import RadioBrowser, country_name, country_code, PAGE_SIZE, merge_stations
+from .radio_runtime.model import Store, clean, station, station_quality
+import re
+
+from ..portal_paths import ROOT
+DEFAULT_ROOT = ROOT/'radio'
+_STATE_LOCK=RLock()
+
+def _identity(row):return sha256((row["id"]+"\0"+row["url"]).encode()).hexdigest()
+
+def _state(root):
+    if root.is_symlink() or (root/"state.json").is_symlink():raise ValueError("Unsafe Radio state path")
+    if root.exists():
+        st=root.stat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o700:raise ValueError("Unsafe Radio state directory")
+    return Store(str(root))
+
+def _public_keys(store):
+    values=store.data.get("portal_radio_browser_verified",[])
+    return set(x for x in values[:2100] if isinstance(x,str) and re.fullmatch(r"[a-f0-9]{64}",x)) if isinstance(values,list) else set()
+
+def _mutate(root,row,public,operation):
+    with _STATE_LOCK:
+        store=_state(root);keys=_public_keys(store)
+        if public:keys.add(_identity(row))
+        # Only exact saved station ID + address is treated as originating in public catalogue.
+        present={_identity(x) for x in store.favourites+store.history+[row]}
+        store.data["portal_radio_browser_verified"]=sorted(keys&present)
+        return getattr(store,operation)(row)
+
+MENU = (Item('stations','Všetky stanice'),Item('favourites','Obľúbené'),Item('countries','Krajiny'),Item('genres','Žánre'),
+        Item('history','História'),Item('recordings','Nahrávky'),Item('search','Hľadať'),Item('radio-settings','Nastavenia'))
+def _id(prefix,value): return prefix+':'+sha256(value.encode('utf-8')).hexdigest()[:24]
+def _label(value, limit=160):
+    s=clean(value,limit)
+    # Do not publish a direct URL even if a provider uses it as a title.
+    return re.sub(r'https?://\S+', '[odkaz]', s, flags=re.I)
+class RadioController:
+    def __init__(self,source,root=DEFAULT_ROOT,browser_factory=RadioBrowser,record_library=None):
+        self.source=source
+        self.root=Path(root)
+        self.browser_factory=browser_factory
+        self.browser=None
+        self.store=None
+        self.closed=False
+        self._selected={};self._source_public={}
+        self._filters={}
+        self._facets=None;self._details={};self._catalogue_counts={}
+        from ..radio_recording.library import RecordLibrary
+        self.record_library=record_library or RecordLibrary();self._recordings={};self._pages={}
+    def _active(self,cancel):
+        if self.closed or cancel.is_set():raise RuntimeError('Radio cancelled')
+    def _page(self,page_id,title,rows,active,status='',record_rows=None,replace_current=False):
+        page=Page(page_id,_label(title),'Radio',MENU,tuple(rows),active,_label(status),False,replace_current)
+        stations={i.id:(dict(self._selected[i.id]),self._source_public[i.id]) for i in page.rows if i.id in self._selected}
+        records={i.id:dict((record_rows or self._recordings)[i.id]) for i in page.rows if i.id in (record_rows or self._recordings)}
+        self._pages[id(page)]=(page,stations,records)
+        if len(self._pages)>128:self._pages.pop(next(iter(self._pages)))
+        return page
+    def _snapshot(self,page):
+        entry=self._pages.get(id(page))
+        if entry is None or entry[0] is not page:raise ValueError('Stale Radio page')
+        return entry[1],entry[2]
+    def open(self,cancel):
+        self._active(cancel)
+        # Read configuration only when opened; never touch standalone config.
+        if self.root.is_symlink() or (self.root/'state.json').is_symlink():
+            raise ValueError('Unsafe Radio state path')
+        with _STATE_LOCK:self.store=_state(self.root)
+        self.browser=self.browser_factory(str(self.root))
+        self._active(cancel)
+        # The same direct country landing as World TV; never duplicate the left menu.
+        return self._facet_page('countries',cancel)
+    def _stations(self,rows,cancel,public=False,verified=()):
+        self._selected.clear();self._source_public.clear();output=[];seen=set()
+        for raw in rows:
+            self._active(cancel)
+            try:item=station(raw)
+            except (ValueError,TypeError):continue
+            key='station:'+item['id']
+            if key in seen:continue
+            seen.add(key);self._selected[key]=item;self._source_public[key]=bool(public or _identity(item) in verified)
+            output.append(Item(key,_label(item['name']) or 'Stanica',_label(item['group']),
+                               'RAD',_label(station_quality(item)),
+                               (('Krajina',_label(item['group'])),('Formát',_label(station_quality(item)) or 'Podľa streamu')),contexts=('details',),country_code=country_code(item.get('countrycode'))))
+        return output
+    def _ensure_root(self):
+        self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        _state(self.root)
+    def _catalog(self,cancel,active='stations',country='',category='',name='',offset=0,existing=()):
+        self._active(cancel);self._ensure_root()
+        res=self.browser.page(country=country,category=category,name=name,offset=offset,cancelled=cancel.is_set)
+        self._active(cancel)
+        merged=merge_stations(existing,res.rows) if existing else res.rows
+        rows=self._stations(merged,cancel,public=True)
+        if res.more:
+            key=_id('next',repr((active,country,category,name,offset+PAGE_SIZE)))
+            self._filters[key]=(active,country,category,name,offset+PAGE_SIZE)
+            rows.append(Item(key,'Ďalšia strana',badge='→'))
+        title=country_name(country) if country else category or name or 'Stanice'
+        status=('Offline · posledné dostupné údaje' if res.offline else 'Katalóg Radio Browser')
+        page=self._page(_id('radio:catalog',repr((active,country,category,name,offset))),title,rows,active,status,replace_current=bool(offset))
+        # Provider catalogue counts include entries not present in the filtered,
+        # deduplicated page. Keep them distinct from the number already loaded.
+        f=self._facets
+        total=None
+        if f is not None and not name:
+            if country:total=(f.counts or {}).get(country)
+            elif category:total=(f.tag_counts or {}).get(category)
+            else:
+                counts=f.counts or {}
+                if counts and all(type(counts.get(c)) is int for c in f.countries):total=sum(counts[c] for c in f.countries)
+        self._catalogue_counts[page.id]=total
+        if len(self._catalogue_counts)>128:self._catalogue_counts.pop(next(iter(self._catalogue_counts)))
+        return page
+    def catalogue_count(self,page):
+        return self._catalogue_counts.get(page.id)
+    def _facet_page(self,key,cancel):
+        self._active(cancel);self._ensure_root()
+        facets=self.browser.facets(cancelled=cancel.is_set);self._active(cancel);self._facets=facets
+        rows=[];values=facets.countries if key=='countries' else facets.categories
+        if key=='countries':
+            with _STATE_LOCK:self.store=_state(self.root);custom_count=len(self.store.custom)
+            if custom_count:values=tuple(values)+('CUSTOM_WARDER',)
+        for value in values:
+            if value=='CUSTOM_WARDER':
+                rows.append(Item('custom','Vlastné stanice',str(custom_count)+' staníc',badge='RAD'));continue
+            token=_id('country' if key=='countries' else 'category',value)
+            self._filters[token]=(key,value if key=='countries' else '',value if key=='genres' else '', '',0)
+            count=(facets.counts or {}).get(value) if key=='countries' else (getattr(facets,'tag_counts',None) or {}).get(value)
+            subtitle=str(count)+' staníc' if type(count) is int else ''
+            rows.append(Item(token,_label(country_name(value) if key=='countries' else value),subtitle,badge='RAD' if key=='countries' else '',country_code=country_code(value) if key=='countries' else ''))
+        return self._page('radio:'+key,'Krajiny' if key=='countries' else 'Žánre',rows,key,'Offline · posledné dostupné údaje' if facets.offline else 'Katalóg Radio Browser')
+    def station_options(self,page,item):
+        stations,_=self._snapshot(page)
+        entry=stations.get(item.id)
+        if not entry:return None
+        row,public=entry
+        with _STATE_LOCK:
+            store=_state(self.root);index=next((i for i,x in enumerate(store.favourites) if x['id']==row['id']),-1)
+            return store.is_favourite(row),index,len(store.favourites)
+    def station_information(self,page,item):
+        stations,_=self._snapshot(page);row,public=stations[item.id]
+        country=_label(row.get('group',''))
+        details=[_portal_tr('Stanica')+': '+_label(row['name'])]
+        if country:details.append(_portal_tr('Krajina')+': '+country_text(country,country_code(row.get('countrycode'))))
+        quality=station_quality(row)
+        if quality:details.append(_portal_tr('Formát')+': '+quality)
+        details.append(_portal_tr('Zdroj')+': '+('Radio Browser' if public else _portal_tr('Vlastná stanica')))
+        with _STATE_LOCK:
+            details.append(_portal_tr('Obľúbená')+': '+_portal_tr('Áno' if _state(self.root).is_favourite(row) else 'Nie'))
+        return tuple(details)
+    def favourite_action(self,page,item,direction=0):
+        stations,_=self._snapshot(page);row,public=stations[item.id]
+        if direction in (-1,1):
+            with _STATE_LOCK:return _state(self.root).move_favourite(row,direction)
+        return _mutate(self.root,row,public,'toggle')
+    def custom_page(self,cancel):
+        self._active(cancel)
+        with _STATE_LOCK:self.store=_state(self.root);rows=list(self.store.custom);verified=_public_keys(self.store)
+        return self._page('radio:catalog:custom','Vlastné stanice',self._stations(rows,cancel,verified=verified),'countries')
+    def add_custom(self,name,url):
+        with _STATE_LOCK:
+            self.store=_state(self.root)
+            return self.store.add(name,url)
+    def add_custom_page(self,name,url,cancel):
+        from .radio_runtime.stream_resolver import resolve_custom
+        self._active(cancel);address=resolve_custom(url);self._active(cancel)
+        self.add_custom(name,address);return self.custom_page(cancel)
+    def saver_delay(self,value=None):
+        with _STATE_LOCK:
+            store=_state(self.root)
+            if value is not None:
+                if value not in (0,10,20,30,60):raise ValueError('Invalid saver delay')
+                store.screensaver_delay=value;store.save()
+            self.store=store;return store.screensaver_delay
+    def _station_selection(self,page,selected,stations):
+        """Immutable public station snapshot from the exact selected category."""
+        station_map={k:dict(value[0]) for k,value in stations.items() if value[1] or value[0].get('group')=='Custom'}
+        if selected not in station_map:return None
+        rows=tuple(i for i in page.rows if i.id in station_map and i.enabled or i.id.startswith('next:') and i.id in self._filters)
+        next_item=next((i for i in rows if i.id.startswith('next:')),None)
+        next_filter=self._filters.get(next_item.id) if next_item else None
+        def load(key,stop):
+            if stop.is_set() or key not in station_map:return None
+            row=station_map[key]
+            return Action('play',_label(row['name']),self._payload(row,row.get('group')!='Custom'),replace(selection,selected_id=key))
+        def more(stop):
+            if stop.is_set():return None
+            result=self._catalog(stop,*next_filter,existing=tuple(station_map.values()))
+            snapshot,_=self._snapshot(result)
+            return self._station_selection(result,selected,snapshot)
+        selection=PlaybackSelection(heading_text(page),rows,selected,load,lambda key,stop:(),more if next_filter else None)
+        return selection
+    def _station_action(self,page,item,row,public,stations):
+        return Action('play',_label(row['name']),self._payload(row,public),self._station_selection(page,item,stations) if public or row.get('group')=='Custom' else None)
+    def request(self,page,item,origin,cancel):
+        self._active(cancel)
+        key=item.id;stations,records=self._snapshot(page)
+        if key=='radio-settings':return self.settings_page()
+        if page.id=='radio:settings':
+            if key=='radio-settings:saver':
+                value=self.saver_delay()
+                return self._page('radio:settings:saver','Šetrič obrazovky',tuple(Item('radio-settings:delay:'+str(v),'Vypnutý' if v==0 else '%d sekúnd'%v,'Aktuálne zvolené' if v==value else '',badge='✓' if v==value else '') for v in (0,10,20,30,60)),'radio-settings')
+            if key=='radio-settings:cache':return Action('radio_cache_clear','Vymazať cache log')
+        if page.id=='radio:settings:saver' and key.startswith('radio-settings:delay:'):
+            self.saver_delay(int(key.rsplit(':',1)[1]));return self.settings_page()
+        if key=='stations':return self._catalog(cancel)
+        if key in ('countries','genres'):return self._facet_page(key,cancel)
+        if key=='custom':return self.custom_page(cancel)
+        if key in ('favourites','history'):
+            with _STATE_LOCK:
+                self.store=_state(self.root);rows=list(getattr(self.store,key));verified=_public_keys(self.store)
+            return self._page('radio:'+key,'Obľúbené' if key=='favourites' else 'História',
+                              self._stations(rows,cancel,verified=verified),key)
+        if key=='recordings':return self._recording_page()
+        if key.startswith('delete:') and page.id.startswith('radio:recording-detail:'):
+            record_key=key.removeprefix('delete:')
+            if record_key not in records:raise ValueError('Unknown recording selection')
+            return Action('delete_recording',_label(records[record_key]['name']),DeleteRecording(record_key))
+        if key in records:
+            row=records[key];meta=self.record_library.preview(row);owner=self.record_library.playback(row)
+            try:return Action('play',_label(meta.title or row['name']),MediaSource(owner.path,'audio',owner=owner,local_recording=True,recording_metadata=meta))
+            except BaseException:owner.close();raise
+        if key=='search':
+            return Action('search','Hľadať rádio')
+        if key in self._filters:
+            existing=tuple(value[0] for value in stations.values()) if key.startswith('next:') else ()
+            return self._catalog(cancel,*self._filters[key],existing=existing)
+        if page.id in self._details and key in ('radio:detail-play','radio:detail-favourite'):
+            original,row,public,selection=self._details[page.id]
+            if key=='radio:detail-play':return Action('play',_label(row['name']),self._payload(row,public),selection)
+            adding=_mutate(self.root,row,public,'toggle')
+            if not adding and page.active_menu=='favourites':
+                with _STATE_LOCK:
+                    self.store=_state(self.root);rows=list(self.store.favourites);verified=_public_keys(self.store)
+                return self._page('radio:favourites','Obľúbené',self._stations(rows,cancel,verified=verified),'favourites',replace_current=True)
+            return self._detail_page(original,row,public,page.active_menu,selection)
+        if key in stations:
+            row,public=stations[key];return self._station_action(page,key,row,public,stations)
+        raise ValueError('Unknown Radio selection')
+    def settings_page(self):
+        delay=self.saver_delay()
+        return self._page('radio:settings','Nastavenia',(
+            Item('radio-settings:saver','Šetrič obrazovky','%d s'%delay if delay else 'Vypnutý'),
+            Item('radio-settings:cache','Vymazať cache log')),
+            'radio-settings','Nastavenia rádia',replace_current=True)
+    def _recording_page(self):
+        rows=self.record_library.rows();self._recordings={_id('recording',r['path']):r for r in rows}
+        return self._page('radio:recordings','Nahrávky',tuple(Item(k,_label(r['name']),_label(r['date']),badge=Path(r['path']).suffix[1:].upper(),contexts=('details',)) for k,r in self._recordings.items()),'recordings','Vlastné nahrávky' if rows else 'Žiadne nahrávky')
+    def delete_recording(self,page,request,cancel):
+        self._active(cancel);_,records=self._snapshot(page)
+        if not isinstance(request,DeleteRecording) or not (page.id=='radio:recordings' or page.id.startswith('radio:recording-detail:')) or request.key not in records:raise ValueError('Stale recording confirmation')
+        self.record_library.delete(records[request.key]);return self._recording_page()
+    def refresh_last_played(self):
+        with _STATE_LOCK:self.store=_state(self.root)
+    def last_played(self):
+        """Only an exact, previously confirmed public station; never default to first."""
+        if self.closed or self.store is None or not self.store.history:return None
+        row=self.store.history[0]
+        if _identity(row) not in _public_keys(self.store) and row.get('group')!='Custom':return None
+        rows=self._stations(self.store.history,Event(),verified=_public_keys(self.store))
+        page=self._page('radio:history','História',rows,'history')
+        stations,_=self._snapshot(page);key='station:'+row['id']
+        return self._station_action(page,key,row,row.get('group')!='Custom',stations)
+    @staticmethod
+    def _logo(row,stop):
+        from .station_logos import load
+        return load(row,stop)
+    def row_logos(self,page,items,stop,emit=None):
+        from concurrent.futures import ThreadPoolExecutor,as_completed
+        stations,_=self._snapshot(page)
+        selected=[(i.id,stations[i.id][0]) for i in items if i.id in stations and stations[i.id][1] and (stations[i.id][0].get('favicon') or stations[i.id][0].get('homepage'))]
+        def resolve(entry):
+            k,row=entry
+            if stop.is_set():return k,''
+            return k,self._logo(row,stop)
+        from .station_logos import ready
+        result={};pending=[]
+        # Paint already-known logos immediately, even when the first five
+        # visible stations are slow or their hosts are temporarily offline.
+        for k,row in selected:
+            if stop.is_set():break
+            path=ready(row)
+            if path:
+                result[k]=path
+                if callable(emit):emit(k,path)
+            else:pending.append((k,row))
+        # Selected row still leads; give readily available directory icons
+        # priority over the slower website discovery for neighbouring rows.
+        if len(pending)>1:
+            pending=pending[:1]+sorted(pending[1:],key=lambda entry:not bool(entry[1].get('favicon')))
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures=[pool.submit(resolve,x) for x in pending]
+            for future in as_completed(futures):
+                k,path=future.result();result[k]=path
+                if callable(emit) and not stop.is_set():emit(k,path)
+        return result
+    def preview_row(self,page,item,cancel):
+        self._active(cancel)
+        stations,records=self._snapshot(page)
+        if item.id in stations:
+            row,public=stations[item.id]
+            if public and (row.get('favicon') or row.get('homepage')):
+                from dataclasses import replace
+                path=self._logo(row,cancel);self._active(cancel);return replace(item,artwork=path)
+            return None
+        if page.id!='radio:recordings' or item.id not in records:return None
+        from dataclasses import replace
+        row=dict(records[item.id]);m=self.record_library.preview(row);self._active(cancel)
+        return replace(item,title=_label(m.title) or item.title,subtitle=_label(m.artist) or item.subtitle,
+                       details=(('Interpret',_label(m.artist)),('Dátum',_label(m.date)),('Formát',_label(m.quality))),artwork=m.cover)
+    def context(self,page,item,key,cancel):
+        self._active(cancel)
+        stations,records=self._snapshot(page)
+        if key=='details' and item.id in records:
+            r=records[item.id];m=self.record_library.preview(r)
+            return self._page('radio:recording-detail:'+item.id.split(':')[1],_label(m.title), (Item(item.id,'Prehrať',_label(m.artist),badge='MP3',details=(('Nahrávka',_label(m.title)),('Dátum',_label(m.date)),('Formát',_label(m.quality))),artwork=m.cover),Item('delete:'+item.id,'Odstrániť nahrávku',_label(m.title),badge='×')),'recordings',record_rows={item.id:r})
+        if key!='details' or item.id not in stations:raise ValueError('Unknown Radio context')
+        row,public=stations[item.id];return self._detail_page(item.id,row,public,page.active_menu,self._station_selection(page,item.id,stations) if public or row.get('group')=='Custom' else None)
+    def _detail_page(self,key,row,public,active,selection=None):
+        with _STATE_LOCK:favourite=_state(self.root).is_favourite(row)
+        id='radio:detail:'+sha256((key+'|'+row['url']).encode()).hexdigest()[:20]
+        self._details[id]=(key,dict(row),public,selection)
+        while len(self._details)>128:self._details.pop(next(iter(self._details)))
+        rows=(Item('radio:detail-play','Prehrať',_label(row['name']),badge='▶',details=(('Krajina',_label(row['group'])),('Formát',_label(station_quality(row)) or 'Podľa streamu'))),
+              Item('radio:detail-favourite','Odstrániť z obľúbených' if favourite else 'Pridať k obľúbeným',badge='★'))
+        return self._page(id,_label(row['name']),rows,active)
+    def search(self,page,term,cancel):
+        self._active(cancel)
+        if not isinstance(term,str) or not clean(term,100):raise ValueError('Empty search')
+        return self._catalog(cancel,'search',name=clean(term,100))
+    def playback(self,key,cancel):
+        """Opaque typed action for Portal player; no network or navigation here."""
+        self._active(cancel)
+        row=self._selected.get(key)
+        if row is None:raise ValueError('Unknown Radio station')
+        return self._payload(row,self._source_public.get(key,False))
+    def _payload(self,row,public):
+        root=self.root;row=dict(row)
+        logo=(row.get('favicon') or row.get('homepage')) if public else ''
+        code=country_code(row.get('countrycode'))
+        flag=Path(__file__).parent.parent/'worldtv_vendor'/'infobar-flags'/(code.lower()+'.png') if code else None
+        def art(stop):
+            result=self._logo(row,stop) if logo and not stop.is_set() else ''
+            return result or (str(flag) if flag is not None and flag.is_file() and not stop.is_set() else '')
+        return MediaSource(row['url'],media_type='audio',public=public,on_confirmed=lambda:_mutate(root,row,public,'played'),artwork_loader=art if logo or flag is not None else None,mark=code,user_supplied=not public and row.get('group')=='Custom')
+    def close(self):
+        self.closed=True
+        self._selected.clear();self._source_public.clear();self._filters.clear();self._details.clear();self._recordings.clear();self._pages.clear();self._catalogue_counts.clear();self.browser=None;self.store=None

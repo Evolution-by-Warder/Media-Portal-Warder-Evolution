@@ -1,0 +1,134 @@
+"""Shared core public EPG mappings; no module accounts, credentials or session state."""
+import json
+import re
+from threading import Lock, Thread
+from time import monotonic
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+URL = "https://raw.githubusercontent.com/Evolution-by-Warder/Warder-Live-TV-Data/main/epg-map-v1.json"
+MAXFILE = 384 * 1024
+FEED = re.compile(r"[A-Z]{2}[1-9][0-9]?\Z")
+PICON_REF = re.compile(r"1:0:[1-9A-F][0-9A-F]?:[0-9A-F]{1,4}:[0-9A-F]{1,4}:[0-9A-F]{1,4}:[0-9A-F]{1,8}:0:0:0:\Z")
+STATION = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,119}\Z")
+_lock = Lock()
+_entries = {}
+_after = 0.0
+_running = False
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _unique_pairs(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:raise ValueError("Duplicate EPG map field")
+        result[key]=value
+    return result
+
+def parse(raw):
+    if len(raw) > MAXFILE:
+        raise ValueError("EPG map size")
+    data = json.loads(raw, object_pairs_hook=_unique_pairs)
+    if not isinstance(data, dict) or set(data) != {"schema", "countries"} or type(data["schema"]) is not int or data["schema"] != 1:
+        raise ValueError("EPG map format")
+    result = {}
+    countries = data["countries"]
+    if not isinstance(countries, list) or len(countries) > 160:
+        raise ValueError("EPG map countries")
+    keys = 0
+    for entry in countries:
+        if not isinstance(entry, dict) or set(entry) not in ({"country", "feed", "stations"}, {"country", "feed", "stations", "picons"}):
+            raise ValueError("EPG country format")
+        country, feed, stations = entry["country"], entry["feed"], entry["stations"]
+        picons = entry.get("picons", {})
+        if (not isinstance(country, str) or not country.isprintable() or not 1 <= len(country) <= 40 or country in result
+                or (feed is not None and (not isinstance(feed, str) or not FEED.fullmatch(feed)))
+                or not isinstance(stations, dict) or len(stations) > 500 or (stations and not feed)
+                or not isinstance(picons, dict) or len(picons) > 500 or not (stations or picons)):
+            raise ValueError("EPG country value")
+        for station, ident in stations.items():
+            if (not STATION.fullmatch(station) or station.startswith("cam:")
+                    or not isinstance(ident,str) or not 1 <= len(ident) <= 128 or not ident.isprintable()
+                    or any(ch.isspace() for ch in ident) or any(ch in ident for ch in '<>&"/\\')):
+                raise ValueError("EPG station")
+        for station, refs in picons.items():
+            if (not STATION.fullmatch(station) or station.startswith("cam:") or not isinstance(refs, list)
+                    or not 1 <= len(refs) <= 6 or not all(isinstance(r,str) and PICON_REF.fullmatch(r) for r in refs)
+                    or len(refs) != len(set(refs))):
+                raise ValueError("Invalid DVB picon mapping")
+        keys += len(set(stations) | set(picons))
+        if keys > 6000:
+            raise ValueError("Too many mapped stations")
+        result[country] = (feed, dict(stations), {key:tuple(refs) for key,refs in picons.items()})
+    return result
+
+
+def selection(row):
+    key, _, _, meta = row
+    if meta.get("camera"):
+        return None
+    with _lock:
+        item = _entries.get(meta.get("country"))
+        if item and key in item[1]:
+            return item[0], item[1][key], frozenset(item[1].values())
+    return None
+
+
+def picon_refs(row):
+    key, _, _, meta = row
+    if meta.get("camera"):
+        return ()
+    with _lock:
+        item = _entries.get(meta.get("country"))
+        return item[2].get(key, ()) if item else ()
+
+
+def _load():
+    req = Request(URL, headers={"Accept-Encoding": "identity", "User-Agent": "Warder Media Portal XMLTV/2.0"})
+    with build_opener(_NoRedirect()).open(req, timeout=5) as response:
+        if response.geturl() != URL:
+            raise ValueError("Unexpected map location")
+        data = bytearray()
+        until = monotonic() + 8
+        while len(data) <= MAXFILE:
+            if monotonic() >= until:
+                raise TimeoutError("EPG map timed out")
+            chunk = response.read1(min(32768, MAXFILE + 1 - len(data)))
+            if not chunk:
+                return parse(data)
+            data.extend(chunk)
+        raise ValueError("EPG map size")
+
+
+def refresh(done):
+    global _running
+    with _lock:
+        if _running or monotonic() < _after:
+            return False
+        _running = True
+
+    def work():
+        global _entries, _after, _running
+        new = None
+        try:
+            new = _load()
+        except (OSError, ValueError, UnicodeError, RecursionError):
+            pass
+        finally:
+            with _lock:
+                if new is not None:
+                    _entries = new
+                _after = monotonic() + (86400 if new is not None else 1800)
+                _running = False
+        done()
+
+    try:
+        Thread(target=work, daemon=True, name="warder-epg-map").start()
+    except RuntimeError:
+        with _lock:
+            _running = False
+        return False
+    return True

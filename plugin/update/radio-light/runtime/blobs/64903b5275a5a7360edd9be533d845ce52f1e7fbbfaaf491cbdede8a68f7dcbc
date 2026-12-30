@@ -1,0 +1,81 @@
+"""Original Warder YouTube device sign-in, presented in the new Portal theme.
+No passwords, no tokens in widgets, no network calls on Enigma's UI thread.
+"""
+from ..portal_locale import tr as _portal_tr,lang
+from time import monotonic
+from Components.ActionMap import ActionMap
+from Components.Label import Label
+from Screens.Screen import Screen
+from enigma import eTimer,getDesktop
+from ..engine import Worker,Reply
+from ..radio_extras import text_skin
+from ..radio_text_view import NativeText
+from .vendor import subscriptions_auth as auth
+
+class AccountScreen(Screen):
+    def __init__(self,session,auto_start=False):
+        d=getDesktop(0).size();self.skin=text_skin(d.width(),d.height());Screen.__init__(self,session)
+        self['heading']=Label(_portal_tr('YouTube účet'));self['status']=Label('');self.body=NativeText(self)
+        self.worker=Worker();self.timer=eTimer();self.timer.callback.append(self.tick)
+        self.mode='connected' if not auto_start and auth.account_connected() else 'idle'
+        self.request=None;self.client=None;self.due=0;self.expire=0;self.interval=5;self.pending=False
+        self['actions']=ActionMap(['OkCancelActions','ColorActions','DirectionActions'],{'ok':self.activate,'green':self.activate,'cancel':self.back,'red':self.back,'up':lambda:self.body.step(-1),'down':lambda:self.body.step(1)},-5)
+        self.onClose.append(self.stop);self.timer.start(250,False);self.render()
+        self.auto_start=bool(auto_start)
+        if self.auto_start:self.activate()
+    def render(self):
+        if self.mode=='connected':
+            self.body.set_lines((_portal_tr('Účet YouTube je prihlásený.'),_portal_tr('Odbery a obľúbené využívajú oficiálne rozhranie YouTube.'),_portal_tr('Heslo sa v Portáli nikdy nezadáva.')));self['status'].setText('OK: '+_portal_tr('Odpojiť účet')+' • EXIT: '+_portal_tr('Späť'))
+        elif self.mode=='idle':
+            self.body.set_lines((_portal_tr('Prihláste sa pomocou Google TV kódu.'),_portal_tr('Účet ostane bezpečne uložený iba na prijímači.')));self['status'].setText('OK: '+_portal_tr('Získať prihlasovací kód')+' • EXIT: '+_portal_tr('Späť'))
+        elif self.mode=='confirm':
+            self.body.set_lines((_portal_tr('Odpojiť účet YouTube z Media Portálu?'),_portal_tr('Lokálne uložené videá ostanú zachované.')));self['status'].setText('OK: Potvrdiť odpojenie • EXIT: Zrušiť' if lang()=='sk' else 'OK: '+_portal_tr('Potvrdiť')+' • EXIT: '+_portal_tr('Zrušiť'))
+        elif self.mode=='waiting':
+            self.body.set_lines((_portal_tr('Na telefóne alebo PC otvorte:'),self.request['verification_url'],'',_portal_tr('Prihlasovací kód:')+' '+self.request['user_code'],'',_portal_tr('Po potvrdení na stránke Google sa prijímač prihlási automaticky.')));self['status'].setText('Čakám na potvrdenie • EXIT: Zrušiť' if lang()=='sk' else _portal_tr('Čakám na potvrdenie')+' • EXIT: '+_portal_tr('Zrušiť'))
+        else:self.body.set_lines((_portal_tr('Prebieha komunikácia s Google…'),));self['status'].setText('EXIT: Späť')
+    def task(self,kind,fn):
+        self.pending=True
+        def job(g,stop):
+            try:return Reply(g,kind,fn(stop))
+            except auth.SubscriptionsAuthError as e:return Reply(g,'account_error',str(e),error=True)
+            except Exception:return Reply(g,'account_error','Operáciu sa nepodarilo vykonať.',error=True)
+        self.worker.submit(job)
+    def activate(self):
+        if self.pending:return
+        if self.mode=='idle':
+            self.mode='request';self.render()
+            def start(stop):
+                c=auth.read_client()
+                return c,auth.request_device_code(c)
+            self.task('request',start)
+        elif self.mode=='connected':self.mode='confirm';self.render()
+        elif self.mode=='confirm':
+            self.mode='disconnect';self.render();self.task('disconnect',lambda stop:auth.disconnect_account())
+    def tick(self):
+        r=self.worker.poll()
+        if r is not None:
+            self.pending=False
+            if r.error:
+                self.mode='connected' if not self.auto_start and auth.account_connected() else 'idle';self.render();self['status'].setText(_portal_tr(str(r.page or 'Google služba nie je dostupná.')));return
+            if r.kind=='request':
+                self.client,self.request=r.page;self.mode='waiting';self.interval=self.request['interval'];self.due=monotonic()+self.interval;self.expire=monotonic()+self.request['expires_in'];self.render()
+            elif r.kind=='disconnect':self.close('disconnected');return
+            elif r.kind=='poll':
+                if r.page=='connected':self.close(True);return
+                if r.page=='slow_down':self.interval=min(120,self.interval+5)
+                self.due=monotonic()+self.interval
+        if self.mode=='waiting' and not self.pending:
+            if monotonic()>=self.expire:self.mode='idle';self.render();self['status'].setText(_portal_tr('Platnosť kódu vypršala.'));return
+            if monotonic()>=self.due:
+                client=self.client;device=self.request['device_code']
+                def poll(stop):
+                    status,tokens=auth.poll_device_code(client,device)
+                    if status=='connected':
+                        if stop.is_set() or not auth.save_tokens_if_active(tokens,stop):return 'cancelled'
+                    return status
+                self.task('poll',poll)
+    def back(self):
+        if self.mode=='confirm':self.mode='connected';self.render()
+        else:self.close()
+    def stop(self):
+        self.timer.stop();self.worker.stop();self.client=None;self.request=None

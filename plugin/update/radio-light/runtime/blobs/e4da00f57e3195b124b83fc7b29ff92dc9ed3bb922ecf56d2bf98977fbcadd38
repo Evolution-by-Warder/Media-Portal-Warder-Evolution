@@ -1,0 +1,10 @@
+"""Receiver capability check from the established native video player."""
+import shutil
+
+def dash_available():
+    if not shutil.which('exteplayer3'):return False
+    try:
+        import enigma
+        center=enigma.eServiceCenter.getInstance()
+        return center.info(enigma.eServiceReference(5002,0,'https://www.youtube.com/')) is not None
+    except (AttributeError,RuntimeError,TypeError,ImportError):return False

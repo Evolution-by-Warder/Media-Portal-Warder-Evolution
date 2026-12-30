@@ -1,0 +1,37 @@
+"""Portable native text pages: each line is a real Enigma Label above the panel."""
+from textwrap import TextWrapper
+from unicodedata import east_asian_width
+
+ROWS=17
+# A conservative width at 26px Regular in the 1750px body, with room for
+# broad Unicode glyphs and no native child ScrollLabel z-order assumptions.
+def visual_lines(lines,width=75):
+    wrap=TextWrapper(width=width,expand_tabs=True,replace_whitespace=True,
+                     drop_whitespace=True,break_long_words=True,break_on_hyphens=False)
+    result=[]
+    for entry in lines:
+        for line in str(entry).splitlines() or ['']:
+            # Full-width scripts can be twice as wide as Latin.
+            cap=max(20,width//2) if any(east_asian_width(c) in ('W','F') for c in line) else width
+            wrap.width=cap
+            result.extend(wrap.wrap(line) or [''])
+    return tuple(result)
+
+class NativeText:
+    def __init__(self,screen,prefix='line',rows=ROWS):
+        from Components.Label import Label
+        self.screen,self.prefix,self.rows=screen,prefix,rows
+        self.lines=();self.offset=0
+        for i in range(rows):screen[prefix+str(i)]=Label('')
+    def set_lines(self,lines):
+        self.lines=visual_lines(lines);self.offset=0;self.render()
+    def render(self):
+        for i in range(self.rows):
+            j=self.offset+i
+            self.screen[self.prefix+str(i)].setText(self.lines[j] if j<len(self.lines) else '')
+    def step(self,delta):
+        self.offset=max(0,min(max(0,len(self.lines)-self.rows),self.offset+delta));self.render()
+    def page(self,delta):self.step(delta*self.rows)
+
+def native_lines(geo,n,x=80,y=270,w=1755,step=35,font=26,rows=ROWS,prefix='line'):
+    return ''.join('<widget name="%s%d" %s font="Regular;%d" foregroundColor="#eeeeee" transparent="1" valign="center" zPosition="3" noWrap="1" />'%(prefix,i,geo(x,y+i*step,w,step),n(font)) for i in range(rows))

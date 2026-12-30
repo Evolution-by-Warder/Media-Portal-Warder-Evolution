@@ -1,0 +1,44 @@
+"""Radio 0.2.27 organic result selection (metadata only).
+Port of Trezor cada9da634300966f1443e42f2eebc865bf87371,
+products/Radio/src/WarderRadio/youtube.py song_query/search_results.
+Playback remains the existing Portal player handoff.
+"""
+import json
+import re
+from .radio_parity.runtime.metadata import clean
+from .radio_parity.runtime.song_identity import query_pair
+
+VIDEO_ID=re.compile(r'^[A-Za-z0-9_-]{11}$')
+USER_AGENT='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36'
+
+def song_query(artist,title):
+    artist=clean(artist).replace('_',' ')
+    title=re.sub(r'^\d{1,3}[.)]\s+(?=[^\d\s])','',clean(title).replace('_',' '))
+    if not artist or not title:return ''
+    artist,title=query_pair(artist,title)
+    return (artist+' '+title)[:500]
+
+def search_results(page):
+    match=re.search(r'(?:var\s+ytInitialData\s*=|ytInitialData\s*=|window\["ytInitialData"\]\s*=)\s*',page)
+    if not match:return []
+    try:
+        document,_=json.JSONDecoder().raw_decode(page[match.end():])
+        primary=document['contents']['twoColumnSearchResultsRenderer']['primaryContents']
+    except (ValueError,KeyError,TypeError):return []
+    stack,results,seen,visited=[primary],[],set(),0
+    while stack and len(results)<5 and visited<20000:
+        node=stack.pop();visited+=1
+        if isinstance(node,list):stack.extend(reversed(node))
+        elif isinstance(node,dict):
+            if any(key.lower().startswith(('adslot','adplacement','promoted')) for key in node):continue
+            v=node.get('videoRenderer')
+            if isinstance(v,dict):
+                ident=v.get('videoId','');text=v.get('title',{})
+                title=clean(text.get('simpleText') or ''.join(str(x.get('text','')) for x in text.get('runs',[]) if isinstance(x,dict))) if isinstance(text,dict) else ''
+                if isinstance(ident,str) and VIDEO_ID.fullmatch(ident) and title and ident not in seen:
+                    results.append({'video_id':ident,'title':title[:300]});seen.add(ident)
+            else:stack.extend(reversed(list(node.values())))
+    return results
+
+def first_result(rows):
+    return next((row for row in rows if row.id.startswith('video:') and row.enabled),None)

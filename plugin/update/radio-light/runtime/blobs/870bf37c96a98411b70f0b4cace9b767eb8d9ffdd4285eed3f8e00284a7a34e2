@@ -1,0 +1,45 @@
+"""Public XMLTV only as exact-ID fallback, after the account provider."""
+from threading import RLock
+from time import time,monotonic
+from xml.etree.ElementTree import ParseError
+from zlib import error as ZlibError
+from .model import GuideEntry
+from . import portal_epg_map as epg_map
+from . import portal_public_epg as epg_country
+
+class PublicGuide:
+    def __init__(self,map_fetch=None,download=None):
+        self.map_fetch=map_fetch or epg_map._load
+        self.download=download or epg_country._download
+        self.lock=RLock();self.mapping=None;self.mapping_after=0;self.cache={}
+    @staticmethod
+    def _builtin():
+        return {key:set(value[0]) for key,value in epg_country.FEEDS.items()}
+    def _feeds(self,ident):
+        current=self._builtin();matches=[(feed,x) for feed,ids in current.items() for x in ids if x.casefold()==ident.casefold()]
+        if matches:return current,matches
+        if self.mapping is None or monotonic()>=self.mapping_after:
+            try:self.mapping=self.map_fetch();self.mapping_after=monotonic()+86400
+            except (OSError,ValueError):self.mapping=self.mapping or {};self.mapping_after=monotonic()+1800
+        for _,(feed,stations,_) in self.mapping.items():
+            if feed:current.setdefault(feed,set()).update(stations.values())
+        return current,[(feed,x) for feed,ids in current.items() for x in ids if x.casefold()==ident.casefold()]
+    def guide(self,ident,stop):
+        if not isinstance(ident,str) or not ident or stop.is_set():return ()
+        with self.lock:
+            feeds,matched=self._feeds(ident)
+            # Do not infer identity from display name, ambiguous country or
+            # similar spelling. A match must be exact and unique.
+            if len(matched)!=1 or stop.is_set():return ()
+            feed,key=matched[0]
+            prev=self.cache.get(feed)
+            if prev is None or monotonic()>=prev[0]:
+                wanted=feeds[feed];_,comp,plain=epg_country.FEEDS.get(feed,(set(),epg_country.COMPRESSED,epg_country.PLAIN))
+                try:
+                    blob=self.download(feed,comp)
+                    if stop.is_set():return ()
+                    seq=epg_country.programmes(blob,int(time()),wanted,comp,plain,descriptions=True)
+                except (OSError,ValueError,EOFError,ParseError,ZlibError):seq={}
+                if not seq and prev:seq=prev[1]
+                self.cache[feed]=(monotonic()+(6*3600 if seq else 900),seq)
+            return tuple(GuideEntry(e[0],e[1],e[2][:160],e[3] if len(e)>3 else '') for e in self.cache[feed][1].get(key,()) if e[1]>int(time()))

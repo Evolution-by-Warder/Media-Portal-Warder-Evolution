@@ -1,0 +1,232 @@
+"""Native presentation only. The caller owns playback, actions and timers."""
+from dataclasses import dataclass
+from datetime import datetime
+from html import escape
+from ..portal_locale import button,date_fields
+from pathlib import Path
+import math
+import os
+
+ART=Path(__file__).parent/'classic-art'
+KEYS={
+    'ok':'OK  Zavrieť','list':'↑/↓  Zoznam','stations':'↑/↓  Stanice',
+    'audio':'AUDIO  Zvuk','epg':'EPG  Program','source':'MENU  Zdroj',
+    'previous':'0  Predchádzajúca','seek':'REW / FF  Posun','pause':'PLAY  Pauza','resume':'PLAY  Pokračovať','video_info':'INFO  Video',
+    'record':'REC  Nahrať','record_stop':'REC  Zastaviť','lyrics':'TEXT  Text skladby',
+    'radio_info':'INFO  Informácie','subtitles':'SUB  Titulky','film_info':'INFO  Film'}
+ALLOWED={
+    'iptv':('ok','list','audio','epg','subtitles','source'),
+    'worldtv':('ok','list','audio','epg','subtitles','previous','source'),
+    'livetv':('ok','list','audio','epg','subtitles','previous','source'),
+    'camera':('ok','list','previous','source'),
+    'youtube':('ok','pause','resume','audio','subtitles','seek','video_info'),
+    'radio':('ok','stations','record','record_stop','pause','resume','seek','lyrics','radio_info'),
+    'vod':('ok','pause','resume','audio','subtitles','seek','film_info')}
+KINDS={'iptv':'IPTV','worldtv':'WARDER WORLD TV','livetv':'WARDER WORLD TV',
+       'camera':'WARDER LIVE CAMERA','youtube':'Video prehráva plugin Media Portal z YouTube','radio':'WARDER RADIO','vod':'IPTV / FILMY'}
+MARKS={'iptv':'TV','worldtv':'TV','livetv':'TV','camera':'CAM','youtube':'YT','radio':'FM','vod':'FIL'}
+
+@dataclass(frozen=True)
+class BarState:
+    module: str
+    title: str
+    resolution: str=''
+    position: str=''
+    technical: str=''
+    line1: str=''
+    right1: str=''
+    line2: str=''
+    right2: str=''
+    progress: float=None
+    thumbnail: str=''
+    cover: str=''
+    mark: str=''
+    video_quality: str=''
+
+LABELS=('resolution','position','title','mark','line1','right1','line2','right2','technical','kind','clock','weekday','date')
+PIXMAPS=('panel','thumbnail','cover_radio','cover_vod','cover_youtube')+tuple('keybg%d'%i for i in range(5))
+NAMES=LABELS+PIXMAPS+('progress',)+tuple('key%d'%i for i in range(5))
+
+def build_skin(width,height,name='WarderPortalPlayer',art_dir=ART,camera=False,module='iptv',radio_cover=False):
+    """Match approved FHD geometry; HD uses pre-scaled immutable derivatives."""
+    factor=min(width/1920,height/1080,1.0)
+    if factor <= 0:raise ValueError('Invalid desktop dimensions')
+    def n(v):return round(v*factor)
+    def geo(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),max(1,n(w)),max(1,n(h)))
+    out=['<screen name="%s" position="center,center" size="%d,%d" flags="wfNoBorder" backgroundColor="#ff000000" transparent="1">'%(escape(name,quote=True),n(1920),n(1080))]
+    out.append('<widget name="startup_cover" %s zPosition="0" backgroundColor="#080808" transparent="0" />'%geo(0,0,1920,1080))
+    if camera:out.append('<widget name="camera_frame" %s zPosition="0" alphatest="off" scale="1" />'%geo(0,0,1920,1080))
+    X,Y=60,747
+    def label(k,x,y,w,h,size,color='#e5effa',align='left'):
+        out.append('<widget name="%s" %s font="Regular;%d" halign="%s" valign="center" transparent="1" foregroundColor="%s" zPosition="3" noWrap="1" />'%(k,geo(X+x,Y+y,w,h),max(1,n(size)),align,color))
+    def pix(k,x,y,w,h,asset=None,z=1):
+        extra=''
+        if asset:
+            suffix='-hd' if factor<=.8 else ''
+            extra=' pixmap="%s"'%escape(str(Path(art_dir)/(asset+suffix+'.png')),quote=True)
+        out.append('<widget name="%s" %s%s alphatest="blend" zPosition="%d" scale="1" />'%(k,geo(x,y,w,h),extra,z))
+    pix('panel',X,Y,1800,302,'panel')
+    label('resolution',37,15,182,53,27,'#c5e1fc','center')
+    label('position',240,14,153,55,25,'#bed7f1')
+    # In the video player the position cell is unused; give its width and the
+    # space above the clock to the title, aligned with the playback description.
+    if module=='youtube':label('title',246,9,1520,47,40)
+    else:label('title',411,13,1015,58,42)
+    label('mark',55,99,144,91,46,'#bfdafa','center')
+    if module=='youtube' and not radio_cover:
+        # Original picon frame is x43..210, y87..201. Use its inner area.
+        pix('thumbnail',X+46,Y+90,162,108,z=4)
+    else:pix('thumbnail',X+55,Y+99,144,91,z=4)
+    label('line1',246,83,1060,42,30,'#c4e0ba')
+    label('right1',1313,83,113,42,23,'#c4e0ba','right')
+    label('line2',246,150,1060,42,29,'#b5cfe7')
+    label('right2',1313,150,113,42,23,'#b5cfe7','right')
+    out.append('<widget name="progress" %s zPosition="2" backgroundColor="#303a48" foregroundColor="#559de8" borderWidth="0" />'%geo(X+249,Y+132,1050,6))
+    if module=='youtube':
+        label('technical',246,217,808,33,23,'#a9c9e6')
+        label('video_quality',37,217,182,33,23,'#b5cfe7','center')
+        label('kind',1064,217,698,33,22,'#9ac4ec','right')
+    else:
+        label('technical',42,217,1012,33,25,'#a9c9e6')
+        label('kind',1432,217,330,33,24,'#9ac4ec','right')
+    label('clock',1440,56,325,66,54,align='right')
+    label('weekday',1432,125,333,34,27,'#b8d5e8','right')
+    label('date',1432,159,333,33,27,'#b8d5e8','right')
+    for i in range(5):
+        x=35+i*348
+        pix('keybg%d'%i,X+x,Y+258,286,35,'key')
+        label('key%d'%i,x+8,258,270,35,23,align='center')
+    if module=='radio':
+        pix('cover_radio',78,387,360,360,z=2)
+    elif module=='vod':
+        pix('cover_vod',78,387,252,360,z=2)
+    elif module=='youtube' and radio_cover:
+        pix('cover_youtube',78,387,360,360,z=2)
+    return ''.join(out)+'</screen>'
+
+def clock_fields(now):
+    weekday,date=date_fields(now)
+    return now.strftime('%H:%M'),weekday,date
+
+class ArtSlot:
+    """Asynchronous ePicLoad, old callbacks cannot display after hiding/change."""
+    def __init__(self,widget,factory,ready,wide=False):
+        self.widget,self.factory,self.ready=widget,factory,ready;self.wide=bool(wide)
+        self.decoder=self.connection=self.signal=self.callback=None
+        self.token=0;self.path='';self.committed=False
+    def clear(self):
+        self.token+=1
+        if self.connection is not None:
+            try:self.connection.disconnect()
+            except Exception:pass
+        elif self.signal is not None and self.callback in self.signal:self.signal.remove(self.callback)
+        self.decoder=self.connection=self.signal=self.callback=None
+        self.path='';self.committed=False;self.widget.hide()
+    def load(self,path):
+        if path==self.path:return
+        self.clear()
+        if not path or not os.path.isfile(path) or not self.widget.instance:return
+        self.path=path;token=self.token
+        try:
+            decoder=self.decoder=self.factory()
+            def complete(*unused):
+                if token!=self.token or decoder is not self.decoder:return
+                try:data=decoder.getData()
+                except Exception:data=None
+                if data is None:self.clear();return
+                try:self.widget.instance.setPixmap(data);self.committed=True;self.widget.show();self.ready()
+                except Exception:self.clear()
+            self.callback=complete
+            if hasattr(decoder.PictureData,'get'):
+                self.signal=decoder.PictureData.get();self.signal.append(complete)
+            else:self.connection=decoder.PictureData.connect(complete)
+            w,h=self.widget.getSize()
+            # Original standalone HomeThumbs.decode_parameters: fill the 16:9
+            # target without native aspect-ratio letterboxing. Other artwork
+            # (posters, flags, radio and picons) keeps its existing behavior.
+            decoder.setPara((w,h,0,0,False,1,'#00000000') if self.wide else (w,h,1,1,False,1,'#ff000000'))
+            if decoder.startDecode(path)!=0:self.clear()
+        except Exception:self.clear()
+
+class Infobar:
+    """Widget binder for one existing Screen. No navigation or playback calls.
+
+    Mount during Screen.__init__, call update after layout (onLayoutFinish);
+    all calls must be on Enigma UI thread. callbacks is actual implemented
+    capability mapping, not illustrative keys. dispatch invokes only an
+    allowed current callback; caller maps native remote actions to dispatch.
+    """
+    def __init__(self,screen,label_factory=None,pixmap_factory=None,progress_factory=None,decoder_factory=None):
+        if label_factory is None:
+            from Components.Label import Label
+            from Components.Pixmap import Pixmap
+            from Components.ProgressBar import ProgressBar
+            from enigma import ePicLoad
+            label_factory=lambda:Label('')
+            pixmap_factory=Pixmap;progress_factory=ProgressBar;decoder_factory=ePicLoad
+        self.screen=screen;self.visible=True;self.state=None;self.callbacks={}
+        kind=getattr(screen,'kind','iptv')
+        self.labels=LABELS+('video_quality',) if kind=='youtube' else LABELS
+        for name in self.labels+tuple('key%d'%i for i in range(5)):screen[name]=label_factory()
+        self.pixmaps=tuple(n for n in PIXMAPS if (not n.startswith(('cover_','frame_')) or n.endswith('_'+kind)) and (n!='cover_youtube' or getattr(screen,'radio_cover',False)))
+        for name in self.pixmaps:
+            screen[name]=pixmap_factory()
+            if name.startswith(('cover_','frame_')):screen[name].hide()
+        screen['progress']=progress_factory()
+        self.names=self.labels+self.pixmaps+('progress',)+tuple('key%d'%i for i in range(5))
+        self.slots={name:ArtSlot(screen[name],decoder_factory,lambda name=name:self._art_ready(name)) for name in self.pixmaps if name=='thumbnail' or name.startswith('cover_')}
+    def _art_ready(self,name):
+        if not self.visible:return
+        if name=='thumbnail':self.screen['mark'].hide()
+    def update(self,state,callbacks=None,now=None):
+        if state.module not in ALLOWED:raise ValueError('Unknown media module')
+        self.state=state;self.callbacks={k:v for k,v in (callbacks or {}).items() if k in ALLOWED[state.module] and callable(v)}
+        # Same key position for toggle alternatives; never advertise both.
+        for a,b in (('pause','resume'),('record','record_stop')):
+            if b in self.callbacks:self.callbacks.pop(a,None)
+        self._render(now or datetime.now())
+    def _render(self,now):
+        if not self.visible or self.state is None:return
+        s=self.state;w=self.screen
+        for k in ('resolution','position','title','line1','right1','line2','right2','technical'):
+            w[k].setText(str(getattr(s,k) or '')[:480]);w[k].show()
+        if s.module=='youtube':
+            w['position'].hide()
+            w['video_quality'].setText(s.video_quality);(w['video_quality'].show if s.video_quality else w['video_quality'].hide)()
+        for k,v in (('kind',KINDS[s.module]),('mark',s.mark or MARKS[s.module])):
+            w[k].setText(v);w[k].show()
+        self.update_clock(now)
+        w['panel'].show()
+        for i,k in enumerate([k for k in ALLOWED[s.module] if k in self.callbacks]+['']*5):
+            if i>=5:break
+            w['key%d'%i].setText(button(KEYS.get(k,'')))
+            for widget in (w['key%d'%i],w['keybg%d'%i]):(widget.show if k else widget.hide)()
+        v=s.progress
+        if isinstance(v,(float,int)) and not isinstance(v,bool) and math.isfinite(v) and 0<=v<=1:
+            w['progress'].setValue(round(v*100));w['progress'].show()
+        else:w['progress'].hide()
+        paths={'thumbnail':s.thumbnail,'cover_radio':s.cover if s.module=='radio' else '','cover_vod':s.cover if s.module=='vod' else '', 'cover_youtube':s.cover if s.module=='youtube' else ''}
+        for k,slot in self.slots.items():
+            p=paths[k]
+            if slot.path!=p:
+                slot.load(p)
+            elif not p:
+                slot.clear()
+            elif slot.committed:
+                self._art_ready(k)
+    def update_clock(self,now=None):
+        if not self.visible:return
+        for k,v in zip(('clock','weekday','date'),clock_fields(now or datetime.now())):
+            self.screen[k].setText(v);self.screen[k].show()
+    def dispatch(self,key):
+        callback=self.callbacks.get(key)
+        if callback is None:return False
+        callback();return True
+    def hide(self):
+        self.visible=False
+        for slot in self.slots.values():slot.clear()
+        for k in self.names:self.screen[k].hide()
+    def show(self):
+        self.visible=True;self._render(datetime.now())
+    def close(self):
+        self.hide();self.callbacks={};self.state=None

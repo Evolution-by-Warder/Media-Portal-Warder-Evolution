@@ -1,0 +1,5 @@
+"""Only the pure current Warder YouTube channel-ID validation; no file access."""
+import re
+CHANNEL_ID=re.compile(r"UC[A-Za-z0-9_-]{22}")
+def valid_channel(value):
+    return isinstance(value,str) and CHANNEL_ID.fullmatch(value) is not None

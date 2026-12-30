@@ -1,0 +1,154 @@
+from .portal_locale import tr as _portal_tr
+# Adapted from Warder YouTube native keyboard skin (Trezor cada9da..., blob cfbe4339...).
+NATIVE_SEARCH_KEYBOARD_SKIN = """
+<screen name="WarderMediaKeyboard" position="0,0" size="1920,1080" title="Warder Media Portal / Account" flags="wfNoBorder" backgroundColor="#000000">
+
+  <widget name="hdr_day" position="1110,20" size="270,35" font="Regular;25" foregroundColor="#eeeeee" transparent="1" halign="right" valign="center" zPosition="8"/>
+  <widget name="hdr_date" position="980,55" size="400,35" font="Regular;24" foregroundColor="#dedede" transparent="1" halign="right" valign="center" zPosition="8"/>
+  <widget name="hdr_clock" position="1398,20" size="190,70" font="Regular;60" valign="center" foregroundColor="#FFFFFF" transparent="1" halign="center" zPosition="8"/>
+  <widget name="hdr_seconds" position="1590,39" size="66,51" font="Regular;38" valign="center" foregroundColor="#FFFFFF" transparent="1" halign="left" zPosition="8"/>
+  <widget name="hdr_version_label" position="1680,20" size="210,35" font="Regular;25" foregroundColor="#cfcfcf" transparent="1" halign="center" valign="center" zPosition="8"/>
+  <widget name="hdr_version" position="1680,55" size="210,35" font="Regular;24" foregroundColor="#cfcfcf" transparent="1" halign="center" valign="center" zPosition="8"/>
+
+  <eLabel position="0,0" size="1920,152" backgroundColor="#202020" zPosition="0"/>
+  <eLabel position="0,150" size="1920,3" backgroundColor="#a0a0a0" zPosition="10"/>
+  <eLabel position="1392,22" size="2,83" backgroundColor="#929292" zPosition="7"/>
+  <eLabel position="1664,22" size="2,83" backgroundColor="#929292" zPosition="7"/>
+  <widget name="warder_brand" position="30,35" size="900,62" font="Regular;43" foregroundColor="#FFFFFF" transparent="1" zPosition="3"/>
+  <widget name="warder_caption" position="32,100" size="900,40" font="Regular;30" foregroundColor="#d3d3d3" transparent="1" halign="left" zPosition="3"/>
+  <eLabel position="168,173" size="1584,783" backgroundColor="#171717"/>
+  <eLabel position="168,173" size="1584,6" backgroundColor="#555555"/>
+  <widget name="prompt" position="206,194" size="1500,65" font="Regular;36" foregroundColor="#FFFFFF" backgroundColor="#171717" transparent="1" zPosition="3"/>
+  <eLabel position="206,273" size="1502,76" backgroundColor="#0c0c0c"/>
+  <widget name="text" position="228,280" size="1455,64" font="Regular;37" foregroundColor="#FFFFFF" backgroundColor="#0c0c0c" transparent="1" zPosition="3"/>
+  <widget name="list" position="487,428" size="945,350" font="Regular;29" foregroundColor="#FFFFFF" backgroundColor="#171717" transparent="0" zPosition="3" scrollbarMode="showNever"/>
+  <widget name="mode" position="477,850" size="103,46" font="Regular;25" foregroundColor="#d3d3d3" backgroundColor="#171717" transparent="1" zPosition="3"/>
+  <widget name="locale" position="590,850" size="530,46" font="Regular;24" foregroundColor="#cfcfcf" backgroundColor="#171717" transparent="1" zPosition="3"/>
+  <widget name="language" position="1135,850" size="552,46" font="Regular;24" foregroundColor="#cfcfcf" backgroundColor="#171717" transparent="1" zPosition="3"/>
+  <widget name="warder_key_hint" position="490,919" size="1200,42" font="Regular;23" foregroundColor="#cfcfcf" transparent="1" zPosition="3"/>
+  <eLabel position="0,993" size="1920,87" backgroundColor="#000000"/>
+  <eLabel position="150,1070" size="195,3" backgroundColor="#FF526A" zPosition="5"/>
+  <widget name="warder_key_red" position="56,1020" size="381,45" font="Regular;29" foregroundColor="#FE637D" backgroundColor="#000000" transparent="1" zPosition="6" halign="center"/>
+  <eLabel position="620,1070" size="195,3" backgroundColor="#36E884" zPosition="5"/>
+  <widget name="warder_key_green" position="526,1020" size="381,45" font="Regular;29" foregroundColor="#4CE58B" backgroundColor="#000000" transparent="1" zPosition="6" halign="center"/>
+  <eLabel position="1090,1070" size="195,3" backgroundColor="#FFE065" zPosition="5"/>
+  <widget name="warder_key_yellow" position="996,1020" size="381,45" font="Regular;29" foregroundColor="#FFD367" backgroundColor="#000000" transparent="1" zPosition="6" halign="center"/>
+  <eLabel position="1560,1070" size="195,3" backgroundColor="#60BCFF" zPosition="5"/>
+  <widget name="warder_key_blue" position="1466,1020" size="381,45" font="Regular;29" foregroundColor="#5EBEFF" backgroundColor="#000000" transparent="1" zPosition="6" halign="center"/>
+
+  <eLabel position="168,173" size="1584,2" backgroundColor="#555555" zPosition="2"/>
+  <eLabel position="168,954" size="1584,2" backgroundColor="#555555" zPosition="2"/>
+  <eLabel position="168,173" size="2,783" backgroundColor="#555555" zPosition="2"/>
+  <eLabel position="1750,173" size="2,783" backgroundColor="#555555" zPosition="2"/>
+</screen>
+"""
+
+def _desktop():
+    try:
+        from enigma import getDesktop
+        size = getDesktop(0).size()
+        w, h = size.width(), size.height()
+        if w > 0 and h > 0:
+            return w, h
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        pass
+    return 1920, 1080
+
+
+_WIDTH, _HEIGHT = _desktop()
+
+
+def osd_point(x, y):
+    return round(x * _WIDTH / 1920), round(y * _HEIGHT / 1080)
+
+
+def osd_box(x, y, w, h):
+    # Round shared edges together so adjacent widgets stay aligned.
+    left, top = osd_point(x, y)
+    right, bottom = osd_point(x + w, y + h)
+    return left, top, max(1, right - left), max(1, bottom - top)
+
+
+def fit_skin(xml):
+    if (_WIDTH, _HEIGHT) == (1920, 1080):
+        return xml
+    from xml.etree import ElementTree as ET
+    root = ET.fromstring(xml)
+    ratio = min(_WIDTH / 1920, _HEIGHT / 1080)
+    for node in root.iter():
+        x, y = map(int, node.get("position").split(","))
+        w, h = map(int, node.get("size").split(","))
+        x, y, w, h = osd_box(x, y, w, h)
+        node.set("position", "%d,%d" % (x, y))
+        node.set("size", "%d,%d" % (w, h))
+        if node.get("font"):
+            face, px = node.get("font").rsplit(";", 1)
+            node.set("font", "%s;%d" % (face, max(1, round(int(px) * ratio))))
+        for attr in ("itemHeight", "borderWidth"):
+            if node.get(attr):
+                node.set(attr, str(max(1, round(int(node.get(attr)) * ratio))))
+        if node.get("pixmap") or node.get("name", "").startswith(("thumb", "preview_thumb", "video_thumbnail")):
+            node.set("scale", "1")
+    return ET.tostring(root, encoding="unicode")
+
+
+
+NATIVE_SEARCH_KEYBOARD_SKIN = fit_skin(NATIVE_SEARCH_KEYBOARD_SKIN)
+
+
+def portal_search_skin(titles,selected,section):
+    """Native system keyboard inside the approved three-panel Portal shell."""
+    from pathlib import Path
+    from html import escape
+    folder=Path(__file__).parent/'ui'
+    suffix='fhd' if _WIDTH>=1600 else 'hd'
+    out=['<screen name="WarderPortalSearchKeyboard" position="0,0" size="1920,1080" flags="wfNoBorder" backgroundColor="#000000" title="Hľadať">']
+    def geom(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(x,y,w,h)
+    def pix(asset,x,y,w,h,z=0):
+        out.append('<ePixmap pixmap="%s" %s zPosition="%d" alphatest="blend" scale="1"/>'%(escape(str(folder/(asset+'-'+suffix+'.png')),quote=True),geom(x,y,w,h),z))
+    def box(x,y,w,h,c,z=1):
+        out.append('<eLabel %s backgroundColor="%s" zPosition="%d"/>'%(geom(x,y,w,h),c,z))
+    def label(name,x,y,w,h,font,color='#eeeeee',align='left',static=False):
+        out.append('<%s %s %s font="Regular;%d" halign="%s" valign="center" transparent="1" foregroundColor="%s" zPosition="3" noWrap="1"/>'%('eLabel' if static else 'widget',('text="%s"' if static else 'name="%s"')%escape(name,quote=True),geom(x,y,w,h),font,align,color))
+    pix('warder-portal-header',0,0,1920,152)
+    label('hdr_day',1110,20,270,35,25,'#dedede','right')
+    label('hdr_date',980,55,400,35,24,'#dedede','right')
+    box(1392,22,2,83,'#19c9ff',3);box(1664,22,2,83,'#19c9ff',3)
+    label('hdr_clock',1398,20,190,70,62,'#ffffff','center')
+    label('hdr_seconds',1590,39,66,51,38)
+    label('hdr_version_label',1680,20,210,35,25,'#00ceff','center')
+    label('hdr_version',1680,55,210,35,24,'#00ceff','center')
+    pix('glass-panel-354',48,162,354,794)
+    pix('glass-panel-1452',420,162,1452,794)
+    from .nav_icons import WORLD_LABELS,WORLD_IDS,nav_row_y,settings_line_y,icon_name
+    world=section=='World TV' and tuple(titles)==WORLD_LABELS
+    pix('nav-gold-world' if world else 'nav-gold-section-cam' if section=='Webkamery' else 'nav-gold-radio' if section=='Radio' else 'nav-gold-section-tv',70,172,42,42,2)
+    label(section,124,165,270,58,35,static=True)
+    setting=next((i for i,t in enumerate(titles) if t=='Nastavenia'),None)
+    if setting is not None:box(83,settings_line_y(setting,world),285,2,'#b89b56')
+    if world:
+        for y,title,icon in ((225,'TV stanice','section-tv'),(493,'Webkamery','section-cam')):
+            pix('nav-group-header',60,y,330,41,1);pix('nav-gold-'+icon,75,y+4,32,32,2);label(title,118,y,260,41,26,'#d8c394',static=True)
+        box(83,488,285,2,'#b89b56');box(83,763,285,2,'#b89b56')
+    for i,title in enumerate(titles[:12 if world else 10]):
+        y=nav_row_y(i,world,setting);child=world and i<10;x=80 if child else 60;w=310 if child else 330;h=42 if world else 49
+        if i==selected:pix('nav-selected',x,y,w,h,1)
+        pix('nav-gold-'+icon_name(WORLD_IDS[i] if world else '',str(title)),96 if child else 76,y+(h-30)//2,30,30,2)
+        label(str(title),138 if child else 118,y,242 if child else 262,h,25 if world else 26,static=True)
+    label(_portal_tr('Hľadať'),442,168,1394,52,31,static=True)
+    label('prompt',452,238,1388,55,32)
+    box(450,305,1390,72,'#101010')
+    box(450,376,1390,2,'#b89b56')
+    label('text',470,309,1348,65,35)
+    out.append('<widget name="list" %s font="Regular;29" foregroundColor="#ffffff" backgroundColor="#080808" transparent="0" zPosition="3" scrollbarMode="showNever"/>'%geom(674,432,945,350))
+    label('mode',640,842,90,42,24,'#d8c394')
+    label('locale',743,842,570,42,23,'#d0d0d0')
+    label('language',1320,842,515,42,23,'#d0d0d0')
+    label('warder_key_hint',451,900,1386,38,22,'#d0d0d0')
+    # Preserve the approved Portal's bottom separator and colored key bars.
+    for text,x,w in (('← Menu',154,142),('↑ ↓ ← → Klávesnica',956,380)):
+        label(text,x,962,w,32,22,'#d8c394','center',True)
+    box(48,978,106,2,'#b89b56');box(296,978,660,2,'#b89b56');box(1336,978,536,2,'#b89b56')
+    for i,(name,c) in enumerate((('warder_key_red','#f1767a'),('warder_key_green','#72d697'),('warder_key_yellow','#f4cf67'),('warder_key_blue','#66bbff'))):
+        x=48+462*i;box(x,1014,427,4,c);label(name,x,1025,427,42,25,c,'center')
+    return fit_skin(''.join(out)+'</screen>')

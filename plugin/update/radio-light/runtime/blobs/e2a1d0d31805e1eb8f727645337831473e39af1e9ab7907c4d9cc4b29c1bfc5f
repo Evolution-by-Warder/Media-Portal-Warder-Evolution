@@ -1,0 +1,8 @@
+<keymap>
+    <map context="WarderPortalHorizontalActions">
+        <key id="KEY_LEFT" mapto="leftPress" flags="m"/>
+        <key id="KEY_LEFT" mapto="ignoreHorizontal" flags="rlb"/>
+        <key id="KEY_RIGHT" mapto="rightPress" flags="m"/>
+        <key id="KEY_RIGHT" mapto="ignoreHorizontal" flags="rlb"/>
+    </map>
+</keymap>

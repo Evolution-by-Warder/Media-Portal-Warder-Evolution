@@ -1,0 +1,135 @@
+"""Common Portal settings in Warder's existing black/gold two-panel shell."""
+from pathlib import Path
+from html import escape
+from Components.ActionMap import ActionMap
+from Components.Label import Label
+from Components.MultiContent import MultiContentEntryText
+from Screens.Screen import Screen
+from enigma import getDesktop,RT_HALIGN_LEFT,RT_HALIGN_RIGHT,RT_VALIGN_CENTER
+from .layout import PortalList
+from .model import Item
+from .keyboard_header import add_header
+from .common_settings import Settings,MODES,MODE_LABELS
+from .portal_locale import LANGUAGES,LANGUAGE_NAMES,tr,reload_locale,system_language
+from .update_screen import PortalUpdateScreen,PARTS
+from . import portal_update_bootstrap as updater
+
+def settings_skin(width,height):
+    f=min(width/1920,height/1080,1.0);n=lambda v:round(v*f);suffix='fhd' if width>=1600 else 'hd';root=Path(__file__).parent/'ui'
+    def g(x,y,w,h):return 'position="%d,%d" size="%d,%d"'%(n(x),n(y),n(w),n(h))
+    out=['<screen name="WarderPortalSettings" position="center,center" size="%d,%d" flags="wfNoBorder" backgroundColor="#000000">'%(n(1920),n(1080))]
+    def pix(s,x,y,w,h):out.append('<ePixmap pixmap="%s" %s zPosition="0" alphatest="blend" scale="1"/>'%(escape(str(root/(s+'-'+suffix+'.png')),quote=True),g(x,y,w,h)))
+    def label(k,x,y,w,h,pt,colour='#eeeeee',align='left',static=False,wrap=False):out.append('<%s %s="%s" %s font="Regular;%d" foregroundColor="%s" halign="%s" valign="center" transparent="1" zPosition="2"%s />'%('eLabel' if static else 'widget','text' if static else 'name',escape(k,quote=True),g(x,y,w,h),n(pt),colour,align,'' if wrap else ' noWrap="1"'))
+    def line(x,y,w,c='#b89b56'):out.append('<eLabel %s backgroundColor="%s" zPosition="1"/>'%(g(x,y,w,2),c))
+    pix('warder-portal-header',0,0,1920,152)
+    label('hdr_day',1110,20,270,35,25,'#dedede','right');label('hdr_date',980,55,400,35,24,'#dedede','right');label('hdr_clock',1398,20,190,70,62,'#ffffff','center');label('hdr_seconds',1590,39,66,51,38);label('hdr_version_label',1680,20,210,35,25,'#00ceff','center');label('hdr_version',1680,55,210,35,24,'#00ceff','center')
+    pix('glass-panel-354',48,162,354,794);pix('glass-panel-1452',420,162,1452,794)
+    label('installed_title',70,169,308,52,30);label('settings_title',446,168,1396,52,31)
+    for i,(_,name) in enumerate(PARTS):
+        y=235+i*101;label('part_name%d'%i,77,y,294,43,29);label('part%d'%i,77,y+43,294,41,23,'#d8c394');line(77,y+90,294,'#373737')
+    out.append('<widget name="settings_list" %s transparent="1" backgroundColor="#080808" backgroundColorSelected="#080808" selectionPixmap="%s" scrollbarMode="showOnDemand" scrollbarWidth="%d" scrollbarRadius="%d" scrollbarForegroundColor="#b89b56" scrollbarBackgroundColor="#211d16" scrollbarBorderColor="#574a30" scrollbarBorderWidth="1" zPosition="2"/>'%(g(436,245,1420,6*86),escape(str(root/('yt-settings-selected-'+suffix+'.png')),quote=True),max(6,n(12)),max(3,n(6))))
+    line(449,810,1390);label('description',455,834,1380,90,25,'#d8c394',wrap=True)
+    line(48,979,1824)
+    for i,(k,c) in enumerate((('red','#f1767a'),('green','#72d697'),('yellow','#f4cf67'),('blue','#66bbff'))):
+        x=48+462*i;line(x,1014,427,c);label(k,x,1025,427,42,25,c,'center')
+    return ''.join(out)+'</screen>',n(86),f
+# Language autonyms use the existing rounded national flag artwork.
+# These are explicit display mappings, not locale normalization aliases.
+LANGUAGE_FLAGS={c:v for c,v in (('sk','SK'),('cs','CZ'),('al','AL'),('de','DE'),('el','GR'),('en','GB'),('es','ES'),('et','EE'),('fa','IR'),('fr','FR'),('hu','HU'),('it','IT'),('lt','LT'),('nl','NL'),('pl','PL'),('pt','PT'),('ro','RO'),('ru','RU'),('tr','TR'),('zh','CN'))}
+class SettingsList(PortalList):
+    def build_row(self,row):
+        n=lambda v:round(v*self.base_scale);h=self.row_h
+        cells=[row];start=24;title=tr(row.title)
+        if row.id.startswith('language:'):
+            title=row.title  # autonyms stay unchanged in every UI language
+            code=row.id.split(':',1)[1]
+            country=LANGUAGE_FLAGS.get(code)
+            if country:
+                flag=self._country_flag('',country)
+                if flag is not None:
+                    try:
+                        from Components.MultiContent import MultiContentEntryPixmapAlphaBlend
+                        from enigma import BT_SCALE
+                        cells.append(MultiContentEntryPixmapAlphaBlend(pos=(n(24),(h-n(36))//2),size=(n(48),n(36)),png=flag,flags=BT_SCALE))
+                        start=88
+                    except (ImportError,RuntimeError,TypeError,AttributeError):pass
+        cells.append(MultiContentEntryText(pos=(n(start),0),size=(n(754)-n(start),h),font=0,flags=RT_HALIGN_LEFT|RT_VALIGN_CENTER,text=title,color=0xeeeeee,color_sel=0xffffff))
+        cells.append(MultiContentEntryText(pos=(n(770),0),size=(n(600),h),font=2,flags=RT_HALIGN_RIGHT|RT_VALIGN_CENTER,text=tr(row.subtitle),color=0xd8c394,color_sel=0xd8c394))
+        return cells
+class PortalSettingsScreen(Screen):
+    def __init__(self,session,versions=None,settings=None):
+        d=getDesktop(0).size();self.skin,rh,f=settings_skin(d.width(),d.height());Screen.__init__(self,session)
+        self.settings=settings or Settings();self.versions=versions or {};self.rows=();self.changed=False;self.language_changed=False;self.language_picker=False;reload_locale(self.settings)
+        for key in ('description','red','green','yellow','blue','installed_title','settings_title')+tuple(k+str(i) for i in range(len(PARTS)) for k in ('part','part_name')):self[key]=Label('')
+        add_header(self,portal_layout=True);self['hdr_version'].setText(self.versions.get('core','—'))
+        for i,(part,name) in enumerate(PARTS):self['part%d'%i].setText(self.versions.get(part,'—'))
+        self['settings_list']=SettingsList(rh,f);self['settings_list'].onSelectionChanged.append(self.detail)
+        self['yellow'].setText('');self['blue'].setText('')
+        self['actions']=ActionMap(['OkCancelActions','DirectionActions','ColorActions','NavigationActions'],{'ok':self.select,'green':self.select,'left':lambda:self.cycle(-1),'right':lambda:self.cycle(1),'cancel':self.back,'red':self.back,'up':self['settings_list'].up,'down':self['settings_list'].down},-5)
+        self.refresh()
+    def refresh(self,focus_id=None):
+        prior=self['settings_list'].getSelectedIndex() or 0
+        selected=focus_id or (self.rows[prior].id if 0<=prior<len(self.rows) else '')
+        self['installed_title'].setText(tr('Nainštalované'));self['settings_title'].setText((tr('Vyberte jazyk') if self.language_picker else tr('Nastavenia')+' · Radio Light'))
+        self['hdr_version_label'].setText(tr('Verzia:'));self['red'].setText(tr('Späť'));self['green'].setText(tr('Potvrdiť'))
+        for i,(_,name) in enumerate(PARTS):self['part_name%d'%i].setText(tr(name))
+        try:mode=self.settings.mode();value=MODE_LABELS[mode];enabled,code=self.settings.language()
+        except (OSError,ValueError):value='Nedostupné';enabled=False;code=''
+        if self.language_picker and enabled:
+            # Keep list selection inside the same native screen and listbox.
+            # No popup or Python lambda on native onLayoutFinish.
+            self.rows=tuple(Item('language:'+c,name,'✓' if c==code else '') for c,name in LANGUAGES)
+            if not selected.startswith('language:'):selected='language:'+code
+        else:
+            self.language_picker=False
+            self.rows=(Item('language-override','Vlastný jazyk','Áno' if enabled else 'Nie'),)
+            if enabled:self.rows+=(Item('language-choice','Jazyk',LANGUAGE_NAMES.get(code,LANGUAGE_NAMES[system_language()])),)
+            self.rows+=(Item('update-now','Skontrolovať aktualizácie'),Item('update-mode','Režim aktualizácií',value),Item('main-menu','Hlavné menu prijímača','Pri stabilnom vydaní',enabled=False))
+        prior=next((i for i,r in enumerate(self.rows) if r.id==selected),min(prior,len(self.rows)-1))
+        self['settings_list'].set_rows(self.rows);move=getattr(self['settings_list'],'moveToIndex',None) or getattr(self['settings_list'],'move',None)
+        if callable(move):move(min(prior,len(self.rows)-1))
+        self.detail()
+    def selected(self):
+        i=self['settings_list'].getSelectedIndex();return self.rows[i] if type(i) is int and 0<=i<len(self.rows) else None
+    def detail(self):
+        row=self.selected();key=row.id if row else ''
+        texts={'language-override':'Samostatný jazyk pre všetky moduly Media Portálu.', 'language-choice':'Vyberte jeden z 20 jazykov. Systémový jazyk sa nezmení.', 'update-now':'Overenie podpisu, stiahnutie iba zmenených súborov a obnova Portálu bez reštartu GUI.', 'update-mode':'Šípkami zvoľte ručne, automatickú kontrolu alebo automatickú aktualizáciu pri nečinnom Portáli.', 'main-menu':'Táto voľba vyžaduje novú vstupnú registráciu pluginu v prvom stabilnom IPK.'}
+        self['description'].setText(tr(texts['language-choice'] if self.language_picker else texts.get(key,'')))
+    def cycle(self,delta):
+        row=self.selected()
+        if not row:return
+        try:
+            if row.id=='language-override':
+                enabled,_=self.settings.language();self.settings.language(enabled=not enabled);self.language_changed=True;reload_locale(self.settings);self.refresh()
+            elif row.id=='language-choice':
+                _,code=self.settings.language();codes=tuple(c for c,_ in LANGUAGES);self.settings.language(code=codes[(codes.index(code)+delta)%len(codes)]);self.language_changed=True;reload_locale(self.settings);self.refresh()
+            elif row.id=='update-mode':
+                mode=self.settings.mode();self.settings.mode(MODES[(MODES.index(mode)+delta)%len(MODES)]);self.changed=True;self.refresh()
+        except (OSError,ValueError):self['description'].setText(tr('Nastavenie sa nepodarilo uložiť.'))
+    def select(self):
+        row=self.selected()
+        if not row or not row.enabled:return
+        if row.id in ('update-mode','language-override'):self.cycle(1);return
+        if self.language_picker and row.id.startswith('language:'):
+            chosen_code=row.id.split(':',1)[1]
+            if chosen_code not in LANGUAGE_NAMES:return
+            try:
+                self.settings.language(code=chosen_code);self.language_changed=True;reload_locale(self.settings)
+                self.language_picker=False;self.refresh('language-choice')
+            except (OSError,ValueError):self['description'].setText(tr('Nastavenie sa nepodarilo uložiť.'))
+            return
+        if row.id=='language-choice':
+            try:
+                enabled,code=self.settings.language()
+                if enabled:self.language_picker=True;self.refresh('language:'+code)
+            except (OSError,ValueError):self['description'].setText(tr('Nastavenie sa nepodarilo uložiť.'))
+            return
+        if row.id=='update-now':
+            def done(value=None):
+                if value=='warder-portal-reopen':self.close(value)
+                else:self.refresh()
+            self.session.openWithCallback(done,PortalUpdateScreen)
+    def back(self):
+        if self.language_picker:
+            self.language_picker=False;self.refresh('language-choice');return
+        self.close('warder-portal-reopen' if self.language_changed else 'settings-changed' if self.changed else None)

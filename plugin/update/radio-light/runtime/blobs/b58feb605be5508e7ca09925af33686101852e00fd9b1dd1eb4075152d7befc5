@@ -1,0 +1,74 @@
+"""Nonblocking, service-owned Radio metadata and artwork bridge for common player."""
+from dataclasses import dataclass
+from pathlib import Path
+from queue import Queue,Empty
+from threading import Thread
+from time import monotonic
+import os,stat
+from .radio_parity.session import RadioSession
+
+@dataclass(frozen=True)
+class RadioView:
+    artist:str=''
+    title:str=''
+    quality:str=''
+    cover:str=''
+    cover_provider:str=''
+
+def private_cover_dir():
+    # /tmp may be a system symlink; resolve parent only, never accept symlink final cache.
+    p=Path(os.path.realpath('/tmp'))/'warder-media-radio-covers'
+    try:p.mkdir(mode=0o700)
+    except FileExistsError:pass
+    st=p.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o700:raise ValueError('Unsafe cover cache')
+    return p
+
+class RadioMetadataBridge:
+    def __init__(self,url,title,session_factory=RadioSession,cover_dir=None):
+        self.session=session_factory(cover_dir or private_cover_dir());self.session.select({'url':url,'name':title})
+        self.view=RadioView();self.last_poll=0;self.generation=None;self.busy=False;self.closed=False;self.result=Queue(maxsize=1)
+    def tick(self,service,constants):
+        if self.closed:return self.view
+        try:
+            track,art=self.result.get_nowait();self.busy=False
+            if self.session.current(track):
+                self.view=RadioView(self.view.artist,self.view.title,self.view.quality,art.path,art.provider)
+        except Empty:pass
+        now=monotonic()
+        if now-self.last_poll<0.7:return self.view
+        self.last_poll=now
+        try:
+            info=service.info() if service else None
+            def tag(key):
+                k=getattr(constants,key,None)
+                if info is None or k is None:return ''
+                try:return info.getInfoString(k) or ''
+                except Exception:return ''
+            track=self.session.poll(tag('sTagArtist'),tag('sTagTitle'),info,constants)
+        except Exception:return self.view
+        if track.generation!=self.generation:
+            self.generation=track.generation
+            self.view=RadioView(track.artist,track.title,track.quality)
+            self._art_requested=False
+        else:self.view=RadioView(track.artist,track.title,track.quality,self.view.cover,self.view.cover_provider)
+        if track.artist and track.title and not self.busy and not getattr(self,'_art_requested',False):
+            self._art_requested=True;self.busy=True
+            def worker():
+                try:art=self.session.artwork(track)
+                except Exception:
+                    from .radio_parity.session import Artwork
+                    art=Artwork(track)
+                try:self.result.put_nowait((track,art))
+                except Exception:pass
+            Thread(target=worker,daemon=True).start()
+        return self.view
+    def lyrics_request(self):
+        if self.closed:return None
+        track=self.session.track
+        if not track.artist or not track.title or not self.session.current(track):return None
+        from .radio_lyrics import LyricsRequest
+        return LyricsRequest(self.session,track)
+    def close(self):
+        if self.closed:return
+        self.closed=True;self.session.close();self.view=RadioView()

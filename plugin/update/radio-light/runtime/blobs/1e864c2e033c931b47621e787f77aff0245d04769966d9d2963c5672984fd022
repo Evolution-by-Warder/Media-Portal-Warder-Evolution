@@ -1,0 +1,296 @@
+"""Radio-only artwork from exact directory metadata or matching station website."""
+import http.client
+import json
+import os
+import re
+import ssl
+import stat
+from hashlib import sha256
+from html.parser import HTMLParser
+from io import BytesIO
+from pathlib import Path
+from threading import Event, Lock
+from time import monotonic
+from urllib.parse import urljoin, urlsplit, parse_qsl, urlencode, urlunsplit
+from .radio_runtime.model import search_key
+from ..artwork import format_of, cache_root, LIMIT
+from ..radio_parity.runtime.cache import write_atomic, prune
+from ..worldtv_vendor.preview_hls import checked_url, public_addresses, PublicHTTPS
+
+ROOT=Path(os.path.realpath('/tmp'))/'warder-media-radio-logos'
+SEEDS=Path(__file__).parent/'logo_seeds'
+_seed_index=None
+_HTML_LIMIT=256*1024
+_IMAGE_ACCEPT='image/png,image/jpeg,image/webp,image/gif,image/x-icon,image/avif;q=0.7,image/*;q=0.6'
+_lock=Lock()
+_inflight={}
+_failures={}
+def _url(value):
+    p=checked_url(value,media=True,http=True)
+    if p.port not in (None,80 if p.scheme=='http' else 443):raise ValueError('Not a website image port')
+    return p
+
+class _PublicHTTP(PublicHTTPS):
+    default_port=80
+    # Reuse DNS-pinned sockets, but do not alter a catalogue's explicit HTTP URL.
+    def connect(self):
+        import socket
+        for family,kind,proto,addr in self.addresses:
+            raw=socket.socket(family,kind,proto)
+            try:
+                raw.settimeout(self.connection_timeout());raw.connect(addr);self.sock=raw;return
+            except OSError:raw.close()
+        raise OSError('Public HTTP connection failed')
+
+def fetch(url,limit,stop,accept,deadline):
+    for _ in range(4):
+        if stop.is_set() or monotonic()>=deadline:raise TimeoutError()
+        p=_url(url);port=p.port or (443 if p.scheme=='https' else 80)
+        addresses=public_addresses(p.hostname,port=port)
+        cls=PublicHTTPS if p.scheme=='https' else _PublicHTTP
+        conn=cls(p.hostname,addresses,ssl.create_default_context(),port,deadline=deadline)
+        try:
+            conn.request('GET',(p.path or '/')+('?' + p.query if p.query else ''),headers={'User-Agent':'Warder Radio','Accept':accept,'Connection':'close'})
+            if conn.sock is not None:conn.sock.settimeout(conn.connection_timeout())
+            with conn.getresponse() as res:
+                if res.status in (301,302,303,307,308):
+                    dest=res.getheader('Location')
+                    if not dest:raise ValueError('Missing redirect')
+                    url=urljoin(url,dest);continue
+                if res.status!=200:raise ValueError('Image HTTP '+str(res.status))
+                size=res.getheader('Content-Length')
+                if size is not None and (not size.isdecimal() or int(size)>limit):raise ValueError('Image exceeds limit')
+                data=bytearray()
+                while not stop.is_set() and monotonic()<deadline:
+                    chunk=res.read1(min(32768,limit+1-len(data)))
+                    if not chunk:return url,bytes(data)
+                    data.extend(chunk)
+                    if len(data)>limit:raise ValueError('Image exceeds limit')
+                raise TimeoutError()
+        finally:conn.close()
+    raise ValueError('Too many image redirects')
+
+def _normal(value):
+    return ''.join(c for c in search_key(str(value or '')) if c.isalnum())
+
+class _Site(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True);self.names=[];self.icons=[];self.logos=[];self.scripts=[];self.script=None;self.title=False
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=='meta' and (a.get('property') or '').lower() in ('og:site_name','og:title'):
+            self.names.append(a.get('content',''))
+        elif tag=='link' and any(x in (a.get('rel') or '').lower().split() for x in ('icon','apple-touch-icon','apple-touch-icon-precomposed')):
+            if a.get('href'):
+                dims=re.findall(r'(\d+)[xX](\d+)',a.get('sizes') or '')
+                size=max((min(int(x),int(y)) for x,y in dims),default=0)
+                self.icons.append((size,a['href']))
+        elif tag=='img' and a.get('src') and a.get('alt'):
+            self.logos.append((a['alt'],a['src']))
+        elif tag=='script' and a.get('type')=='application/ld+json':self.script=[]
+        elif tag=='title':self.title=True
+    def handle_data(self,data):
+        if self.script is not None:self.script.append(data)
+        if self.title:self.names.append(data)
+    def handle_endtag(self,tag):
+        if tag=='script' and self.script is not None:self.scripts.append(''.join(self.script));self.script=None
+        if tag=='title':self.title=False
+
+def homepage_images(raw,base,name):
+    site=_Site();site.feed(raw.decode('utf-8','replace'));identity=_normal(name)
+    if not identity:return ()
+    candidates=[]
+    # Only a RadioStation object explicitly naming the selected station
+    # qualifies. A broadcaster's unrelated generic og:image does not.
+    def walk(node,depth=0):
+        if depth>8:return
+        if isinstance(node,list):
+            for value in node[:100]:walk(value,depth+1)
+        elif isinstance(node,dict):
+            kind=node.get('@type',[])
+            if isinstance(kind,str):kind=[kind]
+            if isinstance(kind,list) and 'RadioStation' in kind and _normal(node.get('name'))==identity:
+                logo=node.get('logo')
+                if isinstance(logo,dict):logo=logo.get('url') or logo.get('contentUrl')
+                if isinstance(logo,str):candidates.append(logo)
+            for value in node.values():
+                if isinstance(value,(list,dict)):walk(value,depth+1)
+    for script in site.scripts[:12]:
+        try:walk(json.loads(script))
+        except (ValueError,TypeError,RecursionError):pass
+    if any(_normal(value)==identity or _normal(re.split(r'\s+[|–—-]\s+',str(value),maxsplit=1)[0])==identity for value in site.names):
+        for alt,address in site.logos:
+            if _normal(re.sub(r'^logo\s*[:–—-]?\s*|\s+logo$', '',alt,flags=re.I))==identity and not urlsplit(address).path.lower().endswith('.svg'):
+                candidates.append(address)
+        candidates.extend(url for _,url in sorted(site.icons,key=lambda x:-x[0]))
+    result=[]
+    for val in candidates:
+        try:
+            dest=urljoin(base,val);_url(dest)
+            if dest not in result:result.append(dest)
+        except (ValueError,TypeError):pass
+    return tuple(result[:3])
+
+def raster(raw):
+    # Preserve native PNG/JPEG, optionally decode other common original image
+    # formats using Pillow where the receiver already has it installed.
+    try:return format_of(raw),raw
+    except ValueError:pass
+    # ICO files may contain PNG directly; this also works without Pillow.
+    if raw[:4]==b'\x00\x00\x01\x00' and len(raw)>=6:
+        count=min(int.from_bytes(raw[4:6],'little'),64)
+        choices=[]
+        for i in range(count):
+            e=raw[6+i*16:22+i*16]
+            if len(e)!=16:break
+            size=int.from_bytes(e[8:12],'little');off=int.from_bytes(e[12:16],'little')
+            if off>=6+16*count and size<=LIMIT and off+size<=len(raw):
+                try:
+                    data=raw[off:off+size]
+                    if format_of(data)=='png':choices.append(((e[0] or 256)*(e[1] or 256),data))
+                except ValueError:pass
+        if choices:return 'png',max(choices,key=lambda x:x[0])[1]
+    try:
+        from PIL import Image
+        with Image.open(BytesIO(raw)) as im:
+            if im.format not in ('GIF','WEBP','ICO','PNG','JPEG','AVIF','HEIF','HEIC') or not (16<=im.width<=4096 and 16<=im.height<=4096 and im.width*im.height<=4*1024*1024):raise ValueError('Invalid image dimensions')
+            im.seek(0);im=im.convert('RGBA');im.thumbnail((576,576))
+            data=BytesIO();im.save(data,format='PNG');raw=data.getvalue()
+        return format_of(raw),raw
+    except (ImportError,OSError,ValueError,TypeError):raise ValueError('Unsupported radio logo') from None
+
+def _key(row):
+    # Exact same station and source metadata, not fuzzy station names.
+    return sha256(('radio-logo-v2\0'+str(row.get('id',''))+'\0'+str(row.get('favicon',''))+'\0'+str(row.get('homepage',''))).encode()).hexdigest()
+
+def cached(row,root=ROOT):
+    try:
+        st=root.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o700:return ''
+    except OSError:return ''
+    key=_key(row)
+    direct=row.get('favicon','')
+    # Previous versions cached the catalogue image by its HTTPS URL.
+    candidates=[key]
+    if direct.startswith(('http://','https://')):
+        legacy_url='https://'+direct[7:] if direct.startswith('http://') else direct
+        candidates.append(sha256(('remote:'+legacy_url).encode()).hexdigest())
+    for key in candidates:
+        for suffix in ('png','jpg'):
+            p=root/(key+'.'+suffix)
+            try:
+                if p.is_symlink() or not p.is_file():continue
+                with p.open('rb') as f:raw=f.read(LIMIT+1)
+                if format_of(raw)==suffix:
+                    os.utime(p,None);return str(p)
+            except (OSError,ValueError):pass
+    return ''
+
+def _raw_variant(url):
+    # Some image optimisers return AVIF even for a PNG URL. The original
+    # asset may be exposed with an explicit raw format parameter. Never
+    # change signed, opaque, or credential-bearing query fields.
+    p=_url(url)
+    if not p.path.lower().endswith(('.png','.jpg','.jpeg')):return ''
+    q=parse_qsl(p.query,keep_blank_values=True,strict_parsing=True)
+    if any(k.lower() not in ('w','h','width','height','quality','q','f','format') for k,v in q):return ''
+    if any(k.lower() in ('f','format') for k,v in q):return ''
+    return urlunsplit((p.scheme,p.netloc,p.path,urlencode(q+[('f','raw')]),''))
+
+def _image(url,stop,deadline,transport):
+    final,raw=transport(url,LIMIT,stop,_IMAGE_ACCEPT,deadline)
+    try:return raster(raw)
+    except ValueError:
+        # Only an actual ISO AVIF/HEIF image, not arbitrary server errors.
+        if len(raw)<16 or raw[4:8]!=b'ftyp' or not any(x in raw[8:40] for x in (b'avif',b'avis',b'heic',b'mif1')):raise
+        raw_url=_raw_variant(final)
+        if not raw_url or stop.is_set() or monotonic()>=deadline:raise
+        _,raw=transport(raw_url,LIMIT,stop,'image/png,image/jpeg',deadline)
+        return raster(raw)
+
+def seed(row,root):
+    global _seed_index
+    if _seed_index is None:
+        try:_seed_index=json.loads((SEEDS/'index.json').read_text(encoding='utf-8'))
+        except (OSError,ValueError,TypeError):_seed_index={}
+    entry=_seed_index.get(row.get('stationuuid'))
+    if not isinstance(entry,dict):return ''
+    if any(row.get(k,'')!=entry.get(k,'') for k in ('name','countrycode','favicon','homepage')):return ''
+    try:
+        digest=entry['sha256']
+        if not re.fullmatch(r'[a-f0-9]{64}',digest):return ''
+        blob=SEEDS/(digest+'.png')
+        with blob.open('rb') as f:raw=f.read(LIMIT+1)
+        if sha256(raw).hexdigest()!=digest or format_of(raw)!='png':return ''
+        path=root/(_key(row)+'.png')
+        if path.is_symlink():return ''
+        write_atomic(str(path),raw)
+        prune(str(root),r'[a-f0-9]{64}\.(?:jpg|png)',400,24*1024*1024,keep=(str(path),))
+        return str(path)
+    except (OSError,ValueError,TypeError,KeyError):return ''
+
+def ready(row):
+    """Already validated disk cache or signed seed, no network request."""
+    try:root=cache_root(ROOT)
+    except (OSError,ValueError):return ''
+    return cached(row,root) or seed(row,root)
+
+def _resolve(row,stop,transport):
+    deadline=monotonic()+8
+    direct=row.get('favicon','');home=row.get('homepage','')
+    if direct:
+        try:
+            _url(direct);return _image(direct,stop,min(deadline,monotonic()+4.5),transport)
+        except (OSError,ValueError,TypeError,http.client.HTTPException):pass
+    if not home or stop.is_set():return None
+    try:
+        _url(home);final,raw=transport(home,_HTML_LIMIT,stop,'text/html',min(deadline,monotonic()+2.5))
+        for url in homepage_images(raw,final,row.get('name','')):
+            if stop.is_set() or monotonic()>=deadline:break
+            try:return _image(url,stop,deadline,transport)
+            except (OSError,ValueError,TypeError,http.client.HTTPException):continue
+    except (OSError,ValueError,TypeError,http.client.HTTPException):pass
+    return None
+
+def load(row,stop,root=ROOT,transport=fetch):
+    if stop.is_set() or not(row.get('favicon') or row.get('homepage')):return ''
+    try:root=cache_root(root)
+    except (OSError,ValueError):return ''
+    key=_key(row)
+    result=cached(row,root)
+    if result:return result
+    # Coalesce simultaneous row, preview and playing station requests.
+    scope=(str(root),key)
+    with _lock:
+        if _failures.get(scope,0)>monotonic():return ''
+        own=scope not in _inflight
+        gate=_inflight.setdefault(scope,Event())
+    if not own:
+        deadline=monotonic()+9
+        while not stop.is_set() and monotonic()<deadline:
+            if gate.wait(.1):
+                if stop.is_set():return ''
+                result=cached(row,root)
+                return result or load(row,stop,root,transport)
+        return ''
+    try:
+        result=cached(row,root) or seed(row,root)
+        if result:return result
+        data=_resolve(row,stop,transport)
+        if not data or stop.is_set():
+            if not stop.is_set():
+                with _lock:
+                    _failures[scope]=monotonic()+120
+                    while len(_failures)>512:_failures.pop(next(iter(_failures)))
+            return ''
+        fmt,raw=data;p=root/(key+'.'+fmt)
+        if p.is_symlink():return ''
+        write_atomic(str(p),raw)
+        prune(str(root),r'[a-f0-9]{64}\.(?:jpg|png)',400,24*1024*1024,keep=(str(p),))
+        return str(p)
+    except (OSError,ValueError,TypeError,http.client.HTTPException):return ''
+    finally:
+        with _lock:_inflight.pop(scope,None);gate.set()
+
+def clear_failures():
+    with _lock:_failures.clear()

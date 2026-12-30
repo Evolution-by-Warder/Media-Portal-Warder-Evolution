@@ -1,0 +1,26 @@
+"""Only a demonstrator, no actual provider calls or playback."""
+from .model import Source,Item,Page,Registry
+class FixtureController:
+    def __init__(self,source,caps):self.source=source;self.caps=tuple(caps);self.closed=False
+    def open(self,cancel):
+        if cancel.is_set() or self.closed:raise RuntimeError("Cancelled")
+        nav=tuple(Item(i,t) for i,t in self.caps)
+        rows=tuple(Item(i,t,"Ukážka navigácie",i[:3].upper(),"",(("Zdroj",self.source.label),("Stav","DEMO – bez pripojenia"))) for i,t in self.caps)
+        return Page("sections",self.source.label,self.source.subtitle,nav,rows,nav[0].id if nav else "","DEMO – zdroj nie je pripojený",True)
+    def request(self,page,item,origin,cancel):
+        if cancel.is_set() or self.closed:raise RuntimeError("Cancelled")
+        if item.id not in dict(self.caps):raise ValueError("Unsupported capability")
+        section=dict(self.caps)[item.id]
+        return Page("fixture:"+item.id,section,self.source.subtitle,page.menu,(),item.id,"DEMO – obsah ešte nie je napojený",True)
+    def close(self):self.closed=True
+
+def demo_registry():
+    reg=Registry()
+    reg.register("youtube",lambda src:FixtureController(src,(("search","Hľadať"),("videos","Videá"),("playlists","Playlisty"),("channels","Kanály"))))
+    reg.register("livetv",lambda src:FixtureController(src,(("tv","TV stanice"),("cameras","Webkamery"),("countries","Krajiny"),("categories","Kategórie"))))
+    reg.register("radio",lambda src:FixtureController(src,(("stations","Stanice"),("countries","Krajiny"),("genres","Žánre"),("search","Hľadať"))))
+    return reg
+def demo_sources():
+    return (Source("demo-youtube","youtube","YouTube – ukážka","DEMO · vnútorný modul"),
+            Source("demo-live","livetv","World TV – ukážka","DEMO · TV a kamery"),
+            Source("demo-radio","radio","Radio – ukážka","DEMO · internetové rádio"))

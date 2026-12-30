@@ -1,0 +1,114 @@
+"""Worker-safe Radio metadata and recording boundary; no Enigma imports."""
+from dataclasses import dataclass
+from .runtime import metadata, covers, song_details, native_recording, recording
+
+@dataclass(frozen=True)
+class Track:
+    generation: int
+    artist: str = ''
+    title: str = ''
+    quality: str = ''
+
+@dataclass(frozen=True)
+class Artwork:
+    track: Track
+    path: str = ''
+    provider: str = ''
+
+class RadioSession:
+    """Owner invokes select only after successful native playback starts.
+
+    poll needs current native decoder info on the UI thread; cover/lyrics
+    run on worker, and consumers check current(track) again at delivery.
+    """
+    def __init__(self, cover_dir, monitor=None, cover_lookup=covers.lookup_cover,
+                 lyrics_lookup=song_details.lyrics):
+        self.cover_dir = str(cover_dir)
+        self.monitor = monitor or metadata.IcyMonitor()
+        self.cover_lookup, self.lyrics_lookup = cover_lookup, lyrics_lookup
+        self.generation = 0
+        self.station = None
+        self.track = Track(0)
+        self.closed = False
+
+    def select(self, station):
+        if self.closed:
+            raise RuntimeError('Radio session closed')
+        self.monitor.clear()
+        self.generation += 1
+        self.station = dict(station)
+        self.track = Track(self.generation)
+
+    def poll(self, artist='', title='', info=None, constants=None):
+        if self.closed or not self.station:
+            return self.track
+        artist, title = metadata.clean(artist), metadata.clean(title)
+        if title:
+            if artist:
+                artist, title = metadata.repair_pair(artist, title)
+            else:
+                parsed = metadata.split_song(title)
+                if all(parsed):
+                    artist, title = parsed
+        url = self.station.get('url', '')
+        charset = metadata.station_charset(self.station)
+        icy = ('', 0)
+        if url:
+            a, t = self.monitor.song(url, legacy_charset=charset)
+            icy = self.monitor.parameters(url, legacy_charset=charset)
+            if t:
+                artist, title = metadata.align_icy_to_native(a,t,artist,title)
+        artist,title = metadata.repair_legacy_pair(artist,title,charset)
+        quality = metadata.stream_quality(info, constants, icy) if constants is not None else metadata.stream_quality(None,None,icy)
+        # Generate a new token when song identity changes, not when quality changes.
+        if (artist[:240], title[:480]) != (self.track.artist,self.track.title):
+            self.generation += 1
+        self.track = Track(self.generation,artist[:240],title[:480],quality)
+        return self.track
+
+    def current(self, track):
+        return not self.closed and self.station is not None and (track.generation, track.artist, track.title) == (self.track.generation, self.track.artist, self.track.title)
+
+    def artwork(self, track):
+        if not self.current(track) or not track.artist:
+            return Artwork(track)
+        path, provider = self.cover_lookup(track.artist,track.title,directory=self.cover_dir)
+        return Artwork(track,path,provider) if self.current(track) else Artwork(track)
+
+    def lyrics(self, track):
+        if not self.current(track) or not track.artist or not track.title:
+            return ()
+        result = self.lyrics_lookup(track.artist,track.title)
+        return tuple(result) if self.current(track) else ()
+
+    def clear(self):
+        self.monitor.clear()
+        self.station = None
+        self.generation += 1
+        self.track = Track(self.generation)
+
+    def close(self):
+        self.clear()
+        self.closed = True
+        self.monitor.close()
+
+
+def record_mp3_fixture_or_worker(url, directory, station, cover_dir, opener=metadata._open_icy, charset=None):
+    """Call only in dedicated isolated worker process, never in GUI or shared thread.
+    Native recorder STOP is process-global. Caller owns cancellation/process
+    supervision and mounted disk policy. No network unless opener called."""
+    original = native_recording.cached_cover
+    def cover(artist, title, kind="album"):
+        return original(artist,title,cache=str(cover_dir),kind=kind)
+    # The unchanged writer checks callable identity before artist fallback.
+    # This isolated process has no concurrent recording/session callers.
+    native_recording.cached_cover = cover
+    try:
+        return native_recording.record(url,str(directory),station,charset=charset,opener=opener,cover=cover)
+    finally:
+        native_recording.cached_cover = original
+
+
+def read_recording_id3(fileobj):
+    """Read from an already securely opened selected audio file; no cache writes."""
+    return recording.read_id3(fileobj)
