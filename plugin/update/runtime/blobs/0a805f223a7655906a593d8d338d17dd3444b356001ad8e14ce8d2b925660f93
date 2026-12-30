@@ -1,0 +1,69 @@
+"""Adopt the freshly OPKG-installed Portal without reloading native modules.
+
+The caller has already verified the signed package and OPKG success. Only
+this product's immutable entry/loader is refreshed, in a distinct namespace.
+Old screen callbacks retain their original code until their normal close.
+"""
+from pathlib import Path
+import hashlib,sys,types,importlib.machinery
+from threading import current_thread,main_thread
+
+KEY='c30a61ba62b8463fedb55c6e4a650140d293a75dc0e34290ff724c271532ce50'
+
+def _read(base,name):
+    f=base/name
+    if f.is_symlink() or not f.is_file():raise RuntimeError('Installed Portal source unavailable')
+    b=f.read_bytes()
+    if not b or len(b)>512*1024:raise RuntimeError('Installed Portal source invalid')
+    return b
+
+def _fresh(name,base,filename,source):
+    mod=types.ModuleType(name)
+    mod.__file__=str(base/filename)
+    mod.__package__=name.rpartition('.')[0]
+    mod.__spec__=importlib.machinery.ModuleSpec(name,loader=None,origin=mod.__file__)
+    sys.modules[name]=mod
+    try:exec(compile(source,mod.__file__,'exec'),mod.__dict__)
+    except BaseException:
+        sys.modules.pop(name,None);raise
+    return mod
+
+def adopt_installed(old,expected=None):
+    if current_thread() is not main_thread():raise RuntimeError('Portal refresh must run on UI thread')
+    base=Path(old.__file__).resolve().parent
+    package=old.__package__
+    # The immutable module itself belongs to the installed package, never an
+    # arbitrary catalogue/URL or provider namespace.
+    entry=sys.modules.get(package+'.plugin')
+    pkg=sys.modules.get(package)
+    if entry is None or pkg is None or Path(entry.__file__).resolve().parent!=base:raise RuntimeError('Portal entry unavailable')
+    names=('portal_update_bootstrap.py','plugin.py')
+    raw={n:_read(base,n) for n in names}
+    digests={n:hashlib.sha256(v).hexdigest() for n,v in raw.items()}
+    if expected is not None and digests!=expected:raise RuntimeError('Installed Portal entry differs from signed IPK')
+    fingerprint=hashlib.sha256(b''.join(raw[n] for n in names)).hexdigest()[:20]
+    boot_name=package+'._installed_bootstrap_'+fingerprint
+    entry_name=package+'._installed_entry_'+fingerprint
+    # A same-version reopen may use the already adopted native code.
+    boot=sys.modules.get(boot_name)
+    if boot is None:boot=_fresh(boot_name,base,names[0],raw[names[0]])
+    if boot.ABI!=2 or boot.KEY_SPKI!=KEY or boot.KEY_PEM!=old.KEY_PEM:raise RuntimeError('Installed updater trust anchor differs')
+    boot.base_versions(base)
+    canonical=package+'.portal_update_bootstrap'
+    previous=sys.modules.get(canonical);previous_attr=getattr(pkg,'portal_update_bootstrap',None)
+    sys.modules[canonical]=boot;pkg.portal_update_bootstrap=boot
+    try:
+        fresh=sys.modules.get(entry_name)
+        if fresh is None:fresh=_fresh(entry_name,base,names[1],raw[names[1]])
+        if fresh.BASE!=base or fresh.bootstrap is not boot or not callable(fresh.load_runtime):raise RuntimeError('Installed Portal entry invalid')
+    except BaseException:
+        if previous is not None:sys.modules[canonical]=previous
+        else:sys.modules.pop(canonical,None)
+        pkg.portal_update_bootstrap=previous_attr
+        raise
+    # Existing PluginDescriptor points at the original main function, whose
+    # globals look up load_runtime on each reopen. Preserve its retired list.
+    fresh._retired=entry._retired
+    entry.bootstrap=boot
+    entry.load_runtime=fresh.load_runtime
+    return boot
