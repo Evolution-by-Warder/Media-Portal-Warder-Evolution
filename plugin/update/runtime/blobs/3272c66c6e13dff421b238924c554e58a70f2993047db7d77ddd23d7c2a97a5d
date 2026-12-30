@@ -1,0 +1,41 @@
+"""Account-scoped bounded cache of verified saved-item artwork, never URLs."""
+from pathlib import Path
+from hashlib import sha256
+from threading import RLock
+import os,stat
+from ..artwork import cache_root,format_of,save_art,LIMIT
+
+class SavedArtwork:
+    def __init__(self,root):self.directory=Path(root)/'saved-artwork';self.lock=RLock()
+    @staticmethod
+    def key(account,identity):return 'stalker-saved:'+account+':'+identity
+    @staticmethod
+    def read(path):
+        fd=os.open(str(path),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            st=os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_size>LIMIT:raise ValueError('Unsafe saved artwork')
+            data=f.read(LIMIT+1)
+        format_of(data);return data
+    def get(self,account,identity):
+        try:
+            with self.lock:
+                root=cache_root(self.directory);digest=sha256(self.key(account,identity).encode()).hexdigest()
+                for fmt in ('png','jpg'):
+                    p=root/(digest+'.'+fmt)
+                    try:
+                        if format_of(self.read(p))==fmt:return str(p)
+                    except (OSError,ValueError):continue
+        except (OSError,ValueError):pass
+        return ''
+    def put(self,account,identity,source):
+        if not source:return ''
+        try:
+            with self.lock:
+                p=Path(source);root=cache_root()
+                # Only bytes from the existing verified artwork cache can be
+                # copied. Never follow a saved or provider-supplied path.
+                if p.parent!=root or not __import__('re').fullmatch(r'[0-9a-f]{64}\.(?:jpg|png)',p.name):return ''
+                raw=self.read(p)
+                return save_art(raw,self.key(account,identity),self.directory)
+        except (OSError,ValueError):return ''
