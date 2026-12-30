@@ -1,0 +1,227 @@
+"""Small, bounded private programme cache for explicitly mapped TV stations."""
+from datetime import datetime, timedelta, timezone
+from gzip import GzipFile
+from io import BytesIO
+import re
+from threading import Lock, Thread
+from time import monotonic, time
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+from xml.etree.ElementTree import XMLPullParser, ParseError
+from zlib import error as ZlibError
+
+from .. import portal_epg_map as epg_map
+
+BASE = "https://epgshare01.online/epgshare01/"
+ITALY = {
+    "iptv:canale5.it": "Canale.5.it",
+    "iptv:focus.it": "Focus.it",
+    "iptv:italia1.it": "Italia.1.it",
+    "iptv:rai1.it": "Rai1.it",
+    "iptv:rai2.it": "Rai2.it",
+    "iptv:rai3.it": "Rai3.it",
+    "iptv:raistoria.it": "RaiStoria.it",
+    "iptv:rete4.it": "Rete.4.it",
+    "v:477466531": "Mediaset.Extra.it",
+    "v:500203271": "Sky.Cinema.Comedy.it",
+    "v:2872151911": "Sky.Cinema.Uno.it",
+    "v:2236517134": "Sky.Cinema.Uno.+24.it",
+}
+CZECH = {
+    "ct:ct1": ("CH_1", "ČT1.cz"),
+    "ct:ct2": ("CH_2", "ČT2.cz"),
+    "tvg:cz:bidi8yaoxl4vbi": ("CH_24", "ČT24.cz"),
+    "ct:sport": ("CH_4", "ČT.sport.cz"),
+    "ct:decko": ("CH_5", "ČT.:D.cz"),
+}
+SLOVAK = {
+    "stvr:jednotka": (1, "Jednotka.HD.sk"),
+    "stvr:dvojka": (2, "Dvojka.HD.sk"),
+    "stvr:24": (3, ":24.HD.sk"),
+    "stvr:sport": (15, ":ŠPORT.HD.sk"),
+}
+COMPRESSED = 8 * 1024 * 1024
+PLAIN = 128 * 1024 * 1024
+FEEDS = {
+    "IT1": (set(ITALY.values()), 4 * 1024 * 1024, 32 * 1024 * 1024),
+    "CZ1": ({pair[1] for pair in CZECH.values()} | {"ČT.art.cz"}, 12 * 1024 * 1024, PLAIN),
+    "SK1": ({pair[1] for pair in SLOVAK.values()}, 4 * 1024 * 1024, 32 * 1024 * 1024),
+}
+STAMP = re.compile(r"(\d{14}) ([+-])(\d{2})(\d{2})\Z", re.ASCII)
+_mutex = Lock()
+_cached = {}
+_after = {}
+_running = set()
+
+
+def _builtin_route(row):
+    key, _, _, meta = row
+    if not meta.get("camera"):
+        if meta.get("country") == "Taliansko" and key in ITALY:
+            return "IT1", ITALY[key]
+        if meta.get("country") == "Česko" and key in CZECH:
+            expected, guide_id = CZECH[key]
+            if meta.get("ct_id") == expected:
+                return "CZ1", guide_id
+        if meta.get("country") == "Slovensko" and key in SLOVAK:
+            expected, guide_id = SLOVAK[key]
+            if meta.get("stvr_id") == expected:
+                return "SK1", guide_id
+    return None
+
+
+def route(row):
+    mapped = epg_map.selection(row)
+    if mapped:
+        return mapped[:2]
+    return _builtin_route(row)
+
+
+def stamp(raw):
+    m = STAMP.fullmatch(raw or "")
+    if not m:
+        raise ValueError("XMLTV timestamp has no timezone")
+    digits, sign, h, mn = m.groups()
+    if int(h) > 23 or int(mn) > 59:
+        raise ValueError("Invalid XMLTV timezone")
+    tz = timezone((1 if sign == "+" else -1) * timedelta(hours=int(h), minutes=int(mn)))
+    return int(datetime.strptime(digits, "%Y%m%d%H%M%S").replace(tzinfo=tz).timestamp())
+
+
+def programmes(blob, now, wanted=None, compressed=COMPRESSED, plain=PLAIN):
+    if not 0 < len(blob) <= compressed:
+        raise ValueError("XMLTV compressed size")
+    wanted = set(ITALY.values()) if wanted is None else set(wanted)
+    out = {}
+    parser = XMLPullParser(("start", "end"))
+    depth = total = 0
+    root = None
+    tail = b""
+    with GzipFile(fileobj=BytesIO(blob)) as stream:
+        while True:
+            chunk = stream.read(32768)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total == len(chunk):
+                # Remove the optional standard XMLTV declaration; never read the DTD.
+                for declaration in (b'<!DOCTYPE tv SYSTEM "xmltv.dtd">', b"<!DOCTYPE tv SYSTEM 'xmltv.dtd'>"):
+                    chunk = chunk.replace(declaration, b"", 1)
+            sample = (tail + chunk).upper()
+            if total > plain or b"\0" in chunk or b"<!DOCTYPE" in sample or b"<!ENTITY" in sample:
+                raise ValueError("Unsupported or oversized XMLTV")
+            tail = chunk[-16:]
+            parser.feed(chunk)
+            for phase, node in parser.read_events():
+                if phase == "start":
+                    depth += 1
+                    if depth == 1:
+                        if node.tag != "tv":
+                            raise ValueError("Not XMLTV")
+                        root = node
+                    if depth > 16:
+                        raise ValueError("XMLTV nesting")
+                    continue
+                if depth == 2:
+                    ident = node.get("channel")
+                    if node.tag == "programme" and ident in wanted:
+                        try:
+                            start, stop = stamp(node.get("start")), stamp(node.get("stop"))
+                            title = " ".join((node.findtext("title") or "").split())[:180]
+                            if (title and stop > now and start <= now + 86400
+                                    and 0 <= start < stop <= 4102444800 and stop - start <= 86400):
+                                seq = out.setdefault(ident, set())
+                                if len(seq) < 192:
+                                    seq.add((start, stop, title))
+                        except (ValueError, OverflowError):
+                            pass
+                    root.remove(node)
+                depth -= 1
+        parser.close()
+    result = {}
+    for key, items in out.items():
+        order = sorted(items)
+        # Conflicting titles/schedules not safe to show under that identity.
+        if not any(a[1] > b[0] for a, b in zip(order, order[1:])):
+            result[key] = tuple(order)
+    return result
+
+
+class _SameSource(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _download(feed, maximum):
+    url = BASE + f"epg_ripper_{feed}.xml.gz"
+    req = Request(url, headers={"User-Agent": "Warder Live TV XMLTV/1.0", "Accept-Encoding": "identity"})
+    with build_opener(_SameSource()).open(req, timeout=6) as stream:
+        if stream.geturl() != url:
+            raise ValueError("Unexpected XMLTV source")
+        data = bytearray()
+        until = monotonic() + 25
+        while len(data) <= maximum:
+            if monotonic() >= until:
+                raise TimeoutError("EPG download timed out")
+            chunk = stream.read1(65536)
+            if not chunk:
+                return bytes(data)
+            data.extend(chunk)
+        raise ValueError("EPG download too large")
+
+
+def _fetch(feed, wanted, compressed, plain):
+    result = {}
+    try:
+        result = programmes(_download(feed, compressed), int(time()), wanted, compressed, plain)
+    except (OSError, EOFError, ValueError, ParseError, OverflowError, ZlibError):
+        pass
+    finally:
+        with _mutex:
+            if result:
+                _cached.pop(feed, None)
+                _cached[feed] = result
+                while len(_cached) > 3:
+                    oldest = next(iter(_cached))
+                    _cached.pop(oldest)
+                    _after.pop(oldest, None)
+            if len(_after) >= 64 and feed not in _after:
+                _after.pop(next(iter(_after)))
+            _after[feed] = monotonic() + (6 * 3600 if result else 15 * 60)
+            _running.discard(feed)
+
+
+def _warm_mapped(row):
+    mapped = epg_map.selection(row)
+    match = mapped[:2] if mapped else _builtin_route(row)
+    if not match:
+        return
+    feed = match[0]
+    wanted, compressed, plain = FEEDS.get(feed, (set(), COMPRESSED, PLAIN))
+    if mapped:
+        wanted = wanted | mapped[2]
+    with _mutex:
+        if _running or monotonic() < _after.get(feed, 0):
+            return
+        _running.add(feed)
+        try:
+            Thread(target=_fetch,args=(feed,wanted,compressed,plain),
+                   daemon=True,name="warder-xmltv").start()
+        except RuntimeError:
+            _running.discard(feed)
+
+
+def warm(row):
+    if row[3].get("camera"):
+        return
+    epg_map.refresh(lambda: _warm_mapped(row))
+    _warm_mapped(row)
+
+
+def events(row, now):
+    match = route(row)
+    if not match:
+        return ()
+    feed, ident = match
+    with _mutex:
+        values = _cached.get(feed, {}).get(ident, ())
+    return tuple(i for i in values if i[1] > now and i[0] <= now + 86400)

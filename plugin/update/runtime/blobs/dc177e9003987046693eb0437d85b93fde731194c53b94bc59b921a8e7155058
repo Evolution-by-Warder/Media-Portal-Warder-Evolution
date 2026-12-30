@@ -1,0 +1,382 @@
+"""One editable, local account file. Import is explicit, offline and atomic."""
+from dataclasses import dataclass,field
+from pathlib import Path
+from urllib.parse import urlsplit,urlunsplit,parse_qs
+from threading import RLock
+import hashlib,json,os,tempfile,stat,re,unicodedata,codecs
+
+class ConfigError(ValueError):pass
+
+def url(value):
+    if not isinstance(value,str) or not value or any(ord(x)<33 or ord(x)==127 for x in value):raise ConfigError('Zadajte platnú adresu.')
+    try:p=urlsplit(value);port=p.port
+    except ValueError:raise ConfigError('Zadajte platnú adresu.') from None
+    if p.scheme not in ('http','https') or not p.hostname or p.fragment or p.username is not None or p.password is not None:raise ConfigError('Zadajte HTTP alebo HTTPS adresu.')
+    return value
+
+def clean_title(value,default):
+    value=''.join(c for c in str(value or '') if c.isprintable()).strip()
+    if not value or '://' in value:return default
+    return value[:120]
+
+@dataclass(frozen=True)
+class Account:
+    id:str
+    name:str
+    mode:str
+    address:str=field(repr=False)
+    username:str=field(default='',repr=False)
+    password:str=field(default='',repr=False)
+    xmltv:str=field(default='',repr=False)
+    output:str='m3u8'
+    player_live:int=4097
+    player_vod:int=4097
+    player_series:int=None
+    mac:str=field(default='',repr=False)
+    device_model:str=field(default='',repr=False)
+    serial:str=field(default='',repr=False)
+    device_id:str=field(default='',repr=False)
+    device_id2:str=field(default='',repr=False)
+    serial_short:str=field(default='',repr=False)
+    expiry:str=field(default='',repr=False)
+    def row(self):
+        d={'id':self.id,'name':self.name,'type':self.mode,'address':self.address}
+        if self.mode=='xtream':d.update(username=self.username,password=self.password,output=self.output)
+        if self.mode=='stalker':
+            d['mac']=self.mac
+            for k in ('device_model','serial','device_id','device_id2','serial_short','expiry'):
+                if getattr(self,k):d[k]=getattr(self,k)
+        if self.xmltv:d['xmltv']=self.xmltv
+        d.update(player_live=self.player_live,player_vod=self.player_vod)
+        if self.player_series is not None:d["player_series"]=self.player_series
+        return d
+
+def parse_account(d):
+    if not isinstance(d,dict):raise ConfigError('Neplatný záznam účtu.')
+    mode=str(d.get('type','')).lower()
+    if mode not in ('xtream','m3u','stalker'):raise ConfigError('Podporované sú Xtream, M3U a Stalker.')
+    address=str(d.get('address','')).strip();output=str(d.get('output','m3u8')).lower()
+    if output not in ('m3u8','ts'):output='m3u8'
+    mac=device_model=serial=device_id=device_id2=serial_short=expiry=''
+    if mode=='xtream':
+        url(address);p=urlsplit(address)
+        user=str(d.get('username',''));password=str(d.get('password',''))
+        if p.query:
+            # Only when the user explicitly chose Xtream: extract a normal
+            # playlist/API link rather than asking them to type its parts again.
+            q=parse_qs(p.query,keep_blank_values=True)
+            if p.path.rsplit('/',1)[-1] not in ('get.php','player_api.php') or any(k in q for k in ('play_token','stream','mac','token')) or len(q.get('username',()))!=1 or len(q.get('password',()))!=1:
+                raise ConfigError('Tento odkaz vložte ako M3U alebo zadajte adresu Xtream servera.')
+            user=user or q['username'][0];password=password or q['password'][0]
+            if q.get('output',[''])[0] in ('m3u8','ts'):output=q['output'][0]
+            address=urlunsplit((p.scheme,p.netloc,p.path.rsplit('/',1)[0],'',''))
+        if not user or not password or any(ord(c)<32 for c in user+password):raise ConfigError('Chýba meno alebo heslo.')
+    elif mode=='stalker':
+        url(address);p=urlsplit(address)
+        if p.query:raise ConfigError('Stalker: použite adresu portálu bez parametrov.')
+        address=urlunsplit((p.scheme,p.netloc,p.path,'',''))
+        mac=str(d.get('mac','')).strip().upper()
+        if not re.fullmatch(r'(?:[0-9A-F]{2}:){5}[0-9A-F]{2}',mac):raise ConfigError('Stalker: zadajte platnú MAC adresu od poskytovateľa.')
+        def device_field(key):
+            value=str(d.get(key,'')).strip()
+            if len(value)>150 or any(ord(c)<33 or ord(c)>126 for c in value):raise ConfigError('Stalker: neplatný identifikátor zariadenia.')
+            return value
+        device_model,serial,device_id,device_id2,serial_short=(device_field(k) for k in ('device_model','serial','device_id','device_id2','serial_short'))
+        expiry=''.join(c for c in str(d.get('expiry','')) if c.isprintable()).strip()[:80]
+        if '://' in expiry:expiry=''
+        user=password=''
+    else:
+        user=password=''
+        if address.startswith(('http://','https://')):url(address)
+        elif not Path(address).is_absolute():raise ConfigError('Zadajte URL alebo absolútnu cestu k M3U súboru.')
+    identity=[mode,address,user,password] if mode!='stalker' else [mode,address.rstrip('/'),mac]
+    ident=hashlib.sha256(json.dumps(identity,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()[:24]
+    requested=d.get('id')
+    if isinstance(requested,str) and len(requested)==24 and all(c in '0123456789abcdef' for c in requested):ident=requested
+    xmltv=str(d.get('xmltv','')).strip()
+    if xmltv and xmltv.startswith(('http://','https://')):url(xmltv)
+    elif xmltv and not Path(xmltv).is_absolute():raise ConfigError('XMLTV musí byť URL alebo absolútna cesta.')
+    def player(key):
+        try:choice=int(d.get(key,4097))
+        except (ValueError,TypeError):choice=4097
+        return choice if choice in (4097,5001,5002) else 4097
+    default={'xtream':'Xtream','m3u':'M3U','stalker':'Stalker'}[mode]
+    if mode=='stalker':
+        p=urlsplit(address);host=p.hostname or ''
+        if p.port:host=host+':'+str(p.port)
+        # Distinguishable on the account list without displaying a full MAC.
+        default='Stalker '+host+' · '+ident[-8:]
+    return Account(ident,clean_title(d.get('name'),default),mode,address,user,password,xmltv,output,player('player_live'),player('player_vod'),player('player_series') if 'player_series' in d else None,mac,device_model,serial,device_id,device_id2,serial_short,expiry)
+
+def decode_import_text(raw,legacy_m3u=False):
+    """Honor BOM byte order, without modifying characters in credentials."""
+    if raw.startswith((codecs.BOM_UTF32_LE,codecs.BOM_UTF32_BE)):
+        return raw.decode('utf-32')
+    if raw.startswith((codecs.BOM_UTF16_LE,codecs.BOM_UTF16_BE)):
+        return raw.decode('utf-16')
+    try:return raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        if legacy_m3u:return raw.decode('latin-1')
+        raise ConfigError('Kódovanie súboru nie je UTF-8, UTF-16 ani UTF-32 s označením BOM.') from None
+
+
+def import_text_links(raw, *, with_names=False):
+    """Recognize ordinary selected playlist addresses, never MAC/session records.
+
+    Plain one-URL-per-line lists and labelled M3U/playlist addresses are
+    accepted. A scanner report's session/ticket URLs aren't portable accounts.
+    They can only be entered individually as an explicit M3U URL by its owner.
+    No credentials are extracted from decorated account reports.
+    """
+    accepted=[];skipped=0
+    for line in raw.splitlines():
+        t=line.strip()
+        if not t or t.startswith('#'):continue
+        match=re.search(r'https?://[^\s<>"\']+',t,re.I)
+        if not match:
+            continue
+        address=match.group(0);prefix=t[:match.start()].strip();suffix=t[match.end():].strip()
+        try:
+            url(address);p=urlsplit(address);q=parse_qs(p.query,keep_blank_values=True)
+            keys={k.casefold() for k in q}
+            part=p.path.rstrip('/').casefold()
+            if (part.endswith(('/c','/portal.php','/server/load.php')) or '/stalker_portal' in part
+                or {'mac','play_token','token'}&keys or {'stream','extension'}<=keys):
+                skipped+=1;continue
+            playlist=part.endswith(('/get.php','.m3u','.m3u8'))
+            labeled=bool(re.search(r'(?i)\b(?:m3u8?|playlist)\b',prefix))
+            # Never mistake a server/portal line in an exported report for a playlist.
+            # Standard Xtream playlists.txt uses URL followed by a space,
+            # '#' and an optional display name. Other report decorations stay
+            # rejected; never treat a URL fragment as a name.
+            name=''
+            if suffix:
+                if prefix or not suffix.startswith('#') or not t[match.end():match.end()+1].isspace():
+                    skipped+=1;continue
+                name=clean_title(suffix[1:],'')
+                if not name or ':' in name or '=' in name:
+                    skipped+=1;continue
+            if prefix and not (labeled and playlist):
+                skipped+=1;continue
+            accepted.append((address,name))
+        except (TypeError,ValueError):
+            skipped+=1
+    unique={}
+    for address,name in accepted:
+        if address not in unique or (name and not unique[address]):unique[address]=name
+    return (tuple(unique.items()) if with_names else tuple(unique)),skipped
+
+
+def _standard_xtream_playlist(address):
+    # Auto-detection only for the conventional get.php account endpoint,
+    # with a single username/password and no unrecognized query keys.
+    # Tokens, direct streams and specialized playlist URLs stay M3U.
+    p=urlsplit(address);q=parse_qs(p.query,keep_blank_values=True)
+    if p.path.rsplit('/',1)[-1]!='get.php' or not set(q)<={'username','password','type','output'}:
+        return False
+    if not all(len(v)==1 for v in q.values()) or not q.get('username',[''])[0] or not q.get('password',[''])[0]:
+        return False
+    return q.get('type',['m3u_plus'])[0] in ('m3u','m3u_plus') and q.get('output',['m3u8'])[0] in ('ts','m3u8')
+
+def _stalker_exports(raw):
+    # Explicit labelled account blocks in a user-selected file. A new Panel
+    # starts a new record; missing/duplicate fields never cross record boundaries.
+    names={'panel':'address','panel url':'address','portal':'address','portal url':'address','mac':'mac','sn':'serial','sncut':'serial_short','serial number':'serial','dev1':'device_id','dev2':'device_id2','device model':'device_model','stb model':'device_model','expires':'expiry','expiry':'expiry'}
+    pattern=r'[^\w\r\n]*(panel(?: url)?|portal(?: url)?|mac|sncut|sn|serial number|dev1|dev2|device model|stb model|expires|expiry)\s*(?::|=|➤)\s*(.*?)\s*'
+    block=None;rows=[];skipped=0;recognized=False
+    def flush():
+        nonlocal block,skipped,recognized
+        if block is None:return
+        data=block;block=None
+        if 'mac' not in data:
+            # A normal labelled Xtream "portal:" field is not Stalker.
+            return
+        recognized=True
+        if data.pop('_invalid',False):
+            skipped+=1;return
+        try:rows.append(parse_account(dict(data,type='stalker')))
+        except (ValueError,TypeError):skipped+=1
+    for line in raw.splitlines():
+        match=re.fullmatch(pattern,line,re.I)
+        if not match:continue
+        key=names[match[1].lower()];value=match[2]
+        if key=='address':
+            flush();block={'address':value};continue
+        if key=='mac' and block is None:
+            recognized=True;skipped+=1;continue
+        if block is None:continue
+        if key in block:
+            block['_invalid']=True;continue
+        block[key]=value
+    flush()
+    if recognized and not rows:raise ConfigError('Stalker: zadajte platnú MAC adresu od poskytovateľa.')
+    return (rows,skipped) if recognized else (None,0)
+
+def _stalker_pairs(raw):
+    # Plain stalker.txt: user-provided URL then MAC, optional blanks/comments,
+    # repeat. Imported offline; no probing/checking of any accounts.
+    lines=raw.splitlines();meaningful=[(i,line.strip().lstrip('\ufeff')) for i,line in enumerate(lines) if line.strip().lstrip('\ufeff') and not line.strip().lstrip('\ufeff').startswith('#')]
+    accounts=[];consumed=set();i=0
+    while i+1<len(meaningful):
+        n,address=meaningful[i];m,mac=meaningful[i+1]
+        if re.fullmatch(r'(?i)https?://\S+',address) and re.fullmatch(r'(?i)(?:MAC\s*[:=]\s*)?(?:[0-9A-F]{2}:){5}[0-9A-F]{2}',mac):
+            try:
+                p=urlsplit(address)
+                if not p.query and not p.path.lower().rstrip('/').endswith(('.m3u','.m3u8','.ts','.mp4','.mkv')):
+                    mac=re.sub(r'(?i)^MAC\s*[:=]\s*','',mac)
+                    account=parse_account({'type':'stalker','address':address,'mac':mac})
+                    accounts.append(account);consumed.update((n,m));i+=2;continue
+            except (TypeError,ValueError):pass
+        i+=1
+    return accounts,'\n'.join(line for i,line in enumerate(lines) if i not in consumed)
+
+def import_account_text(raw):
+    """Import ordinary user-owned Xtream text exports plus M3U URL lists.
+
+    Recognize explicit account fields within one contiguous block only. Do
+    not join missing fields across records, or reinterpret a scanner report
+    as an account export. Never normalize credential values or access a
+    server while importing.
+    """
+    accounts,raw=_stalker_pairs(raw)
+    portal,portal_skipped=_stalker_exports(raw)
+    if portal is not None:return accounts+portal,portal_skipped
+    if any(re.search(r'\b(?:m3u8?|xtream|iptv)\s+scanner\b',unicodedata.normalize('NFKC',line),re.I)
+           for line in raw.splitlines() if not line.lower().startswith(('http://','https://'))):
+        raise ConfigError('Výpis skenera nie je export vlastných účtov.')
+    leftovers=[];skipped=0;block=None
+    def flush():
+        nonlocal block,skipped
+        if block is None:return
+        data=block;block=None
+        if data.get('username') and data.get('password'):
+            try:
+                address=data['address']
+                name=urlsplit(address).hostname or 'Xtream'
+                accounts.append(parse_account({'type':'xtream','name':name,'address':address,'username':data['username'],'password':data['password']}))
+            except (TypeError,ValueError):skipped+=1
+        elif data.get('username') is not None or data.get('password') is not None or data.get('labelled'):
+            skipped+=1
+        else:leftovers.append(data['line'])
+    for line in raw.splitlines():
+        t=line.strip().lstrip('\ufeff')
+        if not t:continue
+        # Plain server URL or straightforward export field. Values remain exact.
+        match=re.fullmatch(r'(?i)(server|host|portal|address|url)\s*[:=]\s*(https?://\S+)',t)
+        plain=re.fullmatch(r'(?i)https?://\S+',t)
+        address=match.group(2) if match else t if plain else ''
+        if address:
+            flush()
+            try:
+                url(address);parsed=urlsplit(address)
+                # A plain M3U/media URI stays on the existing M3U import path.
+                if not parsed.query and not parsed.path.rstrip('/').endswith(('.m3u','.m3u8','.ts','.mp4','.mkv')):
+                    block={'address':address,'line':line,'labelled':bool(match)}
+                else:leftovers.append(line)
+            except (ValueError,TypeError):skipped+=1
+            continue
+        field=re.fullmatch(r'(?i)(username|user|login|password|pass|heslo)\s*[:=]\s*(.+)',t)
+        if field:
+            k='username' if field.group(1).casefold() in ('username','user','login') else 'password'
+            if block is None:skipped+=1;continue
+            if k in block:
+                flush();skipped+=1;continue
+            block[k]=field.group(2).strip()
+            continue
+        # New headings/separators end any prior block, not a credential field.
+        flush();leftovers.append(line)
+    flush()
+    links,unparsed=import_text_links('\n'.join(leftovers),with_names=True)
+    skipped+=unparsed
+    for i,(link,label) in enumerate(links):
+        mode='xtream' if _standard_xtream_playlist(link) else 'm3u'
+        name=label or ((urlsplit(link).hostname or 'Xtream') if mode=='xtream' else 'M3U '+str(i+1))
+        try:accounts.append(parse_account({'type':mode,'address':link,'name':name}))
+        except (TypeError,ValueError):skipped+=1
+    return accounts,skipped
+
+
+class Accounts:
+    def __init__(self,root):
+        self.root=Path(root);self.path=self.root/'accounts.json';self.lock=RLock();self.last_import_skipped=0
+    def signature(self):
+        try:s=self.path.stat();return s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns
+        except OSError:return ()
+    def read(self):
+        try:
+            fd=os.open(str(self.path),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'r',encoding='utf-8-sig') as f:
+                s=os.fstat(f.fileno())
+                if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.geteuid():raise ConfigError('Súbor účtov sa nedá načítať.')
+                raw=json.load(f)
+        except FileNotFoundError:return ()
+        except (OSError,ValueError) as e:raise ConfigError('Súbor účtov má neplatný formát.') from None
+        if not isinstance(raw,list):raise ConfigError('Súbor účtov musí obsahovať zoznam.')
+        rows=tuple(parse_account(x) for x in raw)
+        if any(x.mode not in ('xtream','m3u') for x in rows):raise ConfigError('Neplatný účet IPTV.')
+        if len({x.id for x in rows})!=len(rows):raise ConfigError('Duplicitný identifikátor účtu.')
+        return rows
+    def _save(self,rows):
+        self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        s=self.root.lstat()
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.geteuid() or s.st_mode&0o077:raise ConfigError('Neplatný priečinok účtov.')
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=self.root,prefix='.accounts-',delete=False) as f:
+            name=f.name
+            try:
+                json.dump([x.row() for x in rows],f,ensure_ascii=False,indent=2);f.write('\n');f.flush();os.fsync(f.fileno())
+                os.replace(name,self.path)
+            finally:
+                if os.path.exists(name):os.unlink(name)
+    def initialize(self):
+        # Create the empty file on first use; never overwrite user changes.
+        with self.lock:
+            if not self.path.exists():self._save(())
+    def put(self,account):
+        if not isinstance(account,Account) or account.mode not in ('xtream','m3u'):raise ConfigError('Neplatný účet IPTV.')
+        with self.lock:
+            rows=list(self.read());i=next((i for i,x in enumerate(rows) if x.id==account.id),None)
+            if i is None:rows.append(account)
+            else:rows[i]=account
+            self._save(rows)
+    def remove(self,ident):
+        with self.lock:
+            rows=self.read();after=tuple(x for x in rows if x.id!=ident)
+            if len(after)==len(rows):raise ConfigError('Účet sa už nenachádza v zozname.')
+            self._save(after)
+    def import_file(self,path,allowed_modes=None):
+        # Only the explicitly selected file. No scanning other files or trying servers.
+        source=Path(path)
+        if not source.is_absolute():raise ConfigError('Zadajte absolútnu cestu k súboru.')
+        try:
+            fd=os.open(str(source),os.O_RDONLY|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise OSError('Not a regular import file')
+                data=f.read()
+        except OSError:raise ConfigError('Importovaný súbor sa nedá otvoriť alebo prečítať.') from None
+        try:raw=decode_import_text(data)
+        except UnicodeError:raise ConfigError('Súbor obsahuje neplatný Unicode text.') from None
+        self.last_import_skipped=0
+        if raw.lstrip().startswith('#EXTM3U'):
+            incoming=[parse_account({'type':'m3u','name':source.stem,'address':str(source)})]
+        elif raw.lstrip().startswith('['):
+            try:incoming=[parse_account(x) for x in json.loads(raw)]
+            except (ValueError,TypeError):raise ConfigError('Neplatný JSON zoznam účtov.') from None
+        else:
+            incoming,self.last_import_skipped=import_account_text(raw)
+        if allowed_modes is None:allowed_modes=('xtream','m3u')
+        else:allowed_modes=set(allowed_modes)&{'xtream','m3u'}
+        if allowed_modes is not None:
+            allowed=set(allowed_modes);selected=[x for x in incoming if x.mode in allowed]
+            self.last_import_skipped+=len(incoming)-len(selected);incoming=selected
+        with self.lock:
+            rows=list(self.read())
+            def identity(x):return x.mode,x.address.rstrip('/') if x.mode=='stalker' else x.address,x.username,x.password,x.mac
+            existing={identity(x) for x in rows}
+            added=0
+            for x in incoming:
+                key=identity(x)
+                if key in existing:continue
+                if any(y.id==x.id for y in rows):x=parse_account({k:v for k,v in x.row().items() if k!='id'})
+                rows.append(x);existing.add(key);added+=1
+            if added:self._save(rows)
+            return added

@@ -1,0 +1,75 @@
+"""Shared, stateless native network playback resolver."""
+from urllib.parse import urlsplit
+from .model import MediaSource
+from .worldtv_vendor import media_sources
+from .worldtv_vendor.hls_session import TV_SESSION_FLAG
+def _check(cancel):
+    if cancel.is_set():raise InterruptedError('Cancelled')
+
+def resolve(row,cancel):
+    """Reuse shipped resolvers, without launching a separate screen or proxy."""
+    _check(cancel)
+    key,name,url,m=row
+    from .worldtv_vendor import partner_stations,stvr,ct_live,noe_live,wpt_live,ta3_live,nova_live,joj_live,prima_live,seznam_live,youtube_live,camera_live_sources,kosice_reports
+    # Stateful HLS/local proxy/MJPEG/reports need typed player support not yet provided.
+    if m.get(TV_SESSION_FLAG) or m.get('player_page') or m.get('camera_page') or kosice_reports.is_kosice(row) or seznam_live.is_seznam(row):
+        raise ValueError('This source requires its dedicated playback adapter')
+    typed=None
+    if m.get('streampro_ref'):
+        from .worldtv_session import PlaybackPlan
+        plan=PlaybackPlan(row)
+        for choice in plan.choices()[:1]:
+            prepared=plan.prepare(choice,cancel)
+            if prepared.source is not None:return prepared.source
+        raise ValueError('No verified StreamPro source')
+    if m.get('partner_source'):
+        from .worldtv_vendor import partner_origin
+        from .worldtv_vendor.provider_playlist import ProviderAccessDenied
+        if partner_origin.registered(row) or partner_origin.auto_eligible(row):
+            from .worldtv_session import PlaybackPlan
+            plan=PlaybackPlan(row)
+            for choice in plan.choices():
+                _check(cancel)
+                try:
+                    prepared=plan.prepare(choice,cancel)
+                    if prepared.source is not None:return prepared.source
+                except InterruptedError:raise
+                except ProviderAccessDenied:raise
+                except (OSError,ValueError,TypeError):continue
+            raise ValueError('No verified partner source')
+        choices=partner_stations.station_sources(row)
+        ids=tuple(choices)
+        # Existing function returns string IDs; preserve ordered source choice.
+        preferred=m.get('partner_preferred')
+        if preferred in ids:ids=(preferred,)+tuple(x for x in ids if x!=preferred)
+        resolved=partner_stations.resolve_station_choices(ids,cancel)
+        if not resolved:raise ValueError('Provider returned no source')
+        url=resolved[0][1];typed='hls'
+    elif m.get('ct_id'):
+        url=ct_live.resolve_ct_playback(m['ct_id'],cancel)
+        typed='hls' if isinstance(url,ct_live.CtRightsSlate) or urlsplit(url).path.endswith('.m3u8') or ct_live.ct_stream_format(m['ct_id'])=='hls' else None
+    elif m.get('stvr_id') is not None:
+        url=stvr.resolve_stream(m['stvr_id'],cancel,allow_placeholder=True);typed='video' if isinstance(url,stvr.StvrPlaceholder) else 'hls'
+    elif key=='web:ta3':url=ta3_live.resolve_stream(cancel);typed='hls'
+    elif nova_live.is_tn_live(row):url=nova_live.resolve_stream(cancel);typed='hls'
+    elif joj_live.is_joj_live(row):url=joj_live.resolve_stream(cancel,allow_finite=True);typed='hls'
+    elif prima_live.is_prima_live(row):url=prima_live.resolve_stream(cancel,allow_finite=True);typed='hls'
+    elif m.get('youtube_page'):
+        url=youtube_live.resolve_stream(m['youtube_page'],cancel,expected=youtube_live.youtube_expected(row));typed='hls'
+    elif key in noe_live.CHANNELS:url=noe_live.resolve_noe(key,cancel);typed='hls'
+    elif key==wpt_live.WPT_ID:url=wpt_live.resolve_wpt(cancel);typed='hls'
+    elif url is None and m.get('media_sources'):
+        for candidate in media_sources.resolved_public(row,cancel):
+            found=next((k for k,u in media_sources.sources(row) if u==candidate),None)
+            if found in ('hls','ts','mp4','dash'):
+                url=candidate;typed={'hls':'hls','ts':'ts','mp4':'video','dash':'video'}[found];break
+    if not url:raise ValueError('No supported source')
+    _check(cancel)
+    # All media addresses pass the original explicit-public endpoint guard.
+    p=media_sources.media_url(url)
+    # The playback adapter verifies the selected public destination once;
+    # no repeat DNS query before opening the native player.
+    _check(cancel)
+    kind=typed or ('hls' if p.path.lower().endswith('.m3u8') else 'video')
+    return MediaSource(url,kind,public=True)
+

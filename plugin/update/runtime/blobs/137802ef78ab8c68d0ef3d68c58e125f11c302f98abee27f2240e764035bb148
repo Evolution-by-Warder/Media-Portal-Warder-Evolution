@@ -1,0 +1,518 @@
+"""Read-only local media browser and private per-file playback state.
+No network catalogue, system changes, or deletion of media files.
+"""
+from .portal_locale import tr as _portal_tr
+from pathlib import Path
+from dataclasses import replace
+from hashlib import sha256
+from datetime import datetime
+from threading import RLock
+import json,os,re,stat,tempfile
+from .model import Action,Item,Page,MediaSource,PlaybackSelection
+from .player_capabilities import available_players,player_label
+
+# Classification is presentation only, never a playback filter. The native
+# Enigma2 service registry decides the actual playable handler.
+VIDEO=frozenset('.mkv .mp4 .m4v .avi .mov .ts .m2ts .mts .trp .stream .mpeg .mpe .mpg .vob .dat .webm .wmv .flv .3gp .3g2 .ogv .ogm .divx .asf .rm .rmvb .mxf .mod .f4v'.split())
+AUDIO=frozenset('.mp3 .aac .m4a .flac .wav .wave .ogg .oga .opus .wma .ac3 .eac3 .dts .aiff .aif .ape .alac .mp2 .m2a .mka .cda .au .amr .wv .w64 .spx .tta .mid .midi'.split())
+PLAYLIST=frozenset(('.m3u','.m3u8','.pls','.e2pls'))
+def label(s,limit=160):return ''.join(c if c.isprintable() else ' ' for c in str(s))[:limit]
+def key(prefix,p):return prefix+sha256(os.fsencode(str(p))).hexdigest()[:32]
+def kind(p):
+    import mimetypes
+    ext=Path(p).suffix.lower()
+    if ext in PLAYLIST:return 'playlist'
+    mime=mimetypes.guess_type(str(p))[0] or ''
+    return 'audio' if ext in AUDIO or mime.startswith('audio/') else 'vod'
+def known_media(p):
+    import mimetypes
+    ext=Path(p).suffix.lower()
+    mime=mimetypes.guess_type(str(p))[0] or ''
+    return ext in VIDEO or ext in AUDIO or mime.startswith(('audio/','video/'))
+def valid_file(p):
+    if not p.is_absolute() or any(ord(c)<32 or ord(c)==127 for c in str(p)):raise ValueError('Invalid local media path')
+    st=p.stat()
+    if not stat.S_ISREG(st.st_mode):raise ValueError('Not a regular media file')
+    return st
+def native_entries(directory,ref_factory=None,center=None):
+    """Enigma2's own registered media extensions, independent of our labels."""
+    from enigma import eServiceReference,eServiceCenter
+    ref_factory=ref_factory or eServiceReference
+    try:
+        root=ref_factory(2,0,str(directory).rstrip('/')+'/')
+        if callable(getattr(root,'setData',None)):root.setData(0,1)
+        if center is None:center=eServiceCenter.getInstance()
+        entries=center.list(root)
+        if entries is not None:
+            while True:
+                ref=entries.getNext()
+                if ref is None or not ref.valid():break
+                if type(ref.type) is int and ref.type not in (0,2,4098):yield ref
+    except (AttributeError,TypeError,RuntimeError,OSError,ValueError):return
+def native_reference(p,engine=4097,ref_factory=None,center=None):
+    """Preserve native FileList reference for exact file (DVB TS, M2TS, etc.)."""
+    from enigma import eServiceReference
+    ref_factory=ref_factory or eServiceReference
+    p=Path(p);valid_file(p);address=str(p)
+    if engine!=4097:return ref_factory(engine,0,address)
+    for ref in native_entries(p.parent,ref_factory,center):
+        if ref.getPath()==address:return ref
+    ext=p.suffix.lower()
+    return ref_factory(1 if ext in ('.ts','.trp') else 3 if ext in ('.m2ts','.mts') else 4097,0,address)
+HELPERS=frozenset(('.ap','.sc','.cuts','.meta','.eit','.nfo','.srt','.ass','.ssa','.sub','.idx','.vtt','.lrc','.lyrics','.jpg','.jpeg','.png','.xml','.chapters','.cue'))
+def visible_media(p,native=()):
+    return p.suffix.lower() not in HELPERS and not re.search(r'(?i)\.(ts|trp)\.\d{3}$',p.name) and (kind(p)=='playlist' or known_media(p) or str(p) in native)
+def identity(st):return (st.st_dev,st.st_ino,st.st_mode,st.st_size,st.st_mtime_ns)
+def related_files(p):
+    """Match exact native helpers and contiguous PVR split recordings.
+    Never use a basename-wide prefix glob: a second film may have a name
+    containing the first one (e.g. Film.ts.backup.mkv).
+    """
+    p=Path(p);siblings=list(p.parent.iterdir());by_name={q.name:q for q in siblings}
+    pvr=p.suffix.lower() in ('.ts','.trp')
+    helpers=HELPERS|({'.txt'} if pvr else set())
+    shared=any(q!=p and q.stem==p.stem and q.suffix.lower() not in HELPERS|{'.txt'} for q in siblings)
+    files=[p]
+    def include(q):
+        if q is None or q in files:return
+        try:
+            if stat.S_ISREG(q.lstat().st_mode) or stat.S_ISLNK(q.lstat().st_mode):files.append(q)
+        except FileNotFoundError:pass
+    for q in siblings:
+        if q==p:continue
+        suffix=q.suffix.lower()
+        # Full name plus one exact helper suffix, not arbitrary middle text.
+        if suffix in helpers and (q.name[:-len(q.suffix)]==p.name or not shared and q.stem==p.stem):include(q)
+    if pvr:
+        # Native DVB PVR enumerates existing contiguous 001, 002, ...
+        for i in range(1,1000):
+            q=by_name.get('%s.%03d'%(p.name,i))
+            if q is None:break
+            include(q)
+    return tuple(files)
+def directory_identity(st):return (st.st_dev,st.st_ino)
+def active_recording(p,files):
+    """Native timer filenames and same-process write-open descriptors only.
+    No preflight for ordinary browsing or playback; this is a deletion guard.
+    """
+    p=Path(p);targets={os.path.realpath(str(q)) for q in files}
+    try:
+        from NavigationInstance import instance
+        timers=tuple(instance.RecordTimer.timer_list)
+        for timer in timers:
+            running=timer.isRunning() if callable(getattr(timer,'isRunning',None)) else getattr(timer,'state',None)==getattr(timer,'StateRunning',-1)
+            filename=getattr(timer,'Filename',None)
+            if running and isinstance(filename,str) and filename:
+                path=os.path.realpath(filename)
+                if path in targets or path+'.ts' in targets or path+'.trp' in targets:return True
+    except (AttributeError,ImportError,RuntimeError,TypeError):pass
+    # Active native recording may have an open writer even before the
+    # first change in size. Inspect only enigma2's own descriptors.
+    wanted=set()
+    for q in files:
+        try:
+            st=q.stat();wanted.add((st.st_dev,st.st_ino))
+        except OSError:continue
+    try:
+        for fd in os.listdir('/proc/self/fd'):
+            if not fd.isdigit():continue
+            try:
+                st=os.fstat(int(fd))
+                if (st.st_dev,st.st_ino) not in wanted:continue
+                with open('/proc/self/fdinfo/'+fd,'r') as f:
+                    for line in f:
+                        if line.startswith('flags:'):
+                            if int(line.split()[1],8)&os.O_ACCMODE in (os.O_WRONLY,os.O_RDWR):return True
+                            break
+            except (OSError,ValueError,IndexError):continue
+    except OSError:pass
+    return False
+def signature(st):return [st.st_size,st.st_mtime_ns]
+def check(stop):
+    if stop.is_set():raise InterruptedError()
+def mounts():
+    result=[(Path('/'),'Interná pamäť')]
+    # Read only actual mounted filesystems; no remote discovery or mounting.
+    try:
+        lines=Path('/proc/self/mountinfo').read_text(encoding='utf-8',errors='replace').splitlines()
+    except OSError:lines=[]
+    for line in lines:
+        left,sep,right=line.partition(' - ')
+        fields=left.split();rest=right.split()
+        if not sep or len(fields)<5 or len(rest)<2:continue
+        point=re.sub(r'\\([0-7]{3})',lambda m:chr(int(m[1],8)),fields[4])
+        p=Path(point);fs=rest[0]
+        if fs not in ('nfs','nfs4','cifs','smb3','fuse.sshfs') and not any(p==Path(base) or Path(base) in p.parents for base in ('/media','/mnt','/run/media','/autofs')):continue
+        if fs in ('autofs','tmpfs','devtmpfs','proc','sysfs','cgroup2') or p==Path('/'):continue
+        if p not in [x[0] for x in result]:
+            result.append((p,label(p.name+' · '+str(p))))
+    return tuple(result)
+
+class LocalState:
+    def __init__(self,root):
+        self.root=Path(root);self.file=self.root/'library.json';self.lock=RLock()
+        self.data={'player':4097,'playlist':[],'history':[],'resume':{},'online':True}
+        try:
+            with self.file.open('rb') as f:raw=f.read(4*1024*1024+1)
+            if len(raw)>4*1024*1024:raise ValueError()
+            d=json.loads(raw)
+            if isinstance(d,dict):
+                for k in ('playlist','history'):
+                    if isinstance(d.get(k),list):self.data[k]=list(dict.fromkeys(x for x in d[k] if isinstance(x,str) and Path(x).is_absolute() and len(x)<=4096))[:2000]
+                if d.get('player') in (4097,5001,5002):self.data['player']=d['player']
+                if type(d.get('online')) is bool:self.data['online']=d['online']
+                if isinstance(d.get('resume'),dict):self.data['resume']={k:v for k,v in d['resume'].items() if isinstance(k,str) and len(k)==64 and isinstance(v,list) and len(v)==5 and all(type(x) is int for x in v)}
+        except (OSError,ValueError,TypeError):pass
+    def save(self):
+        fd,name=tempfile.mkstemp(prefix='.media-',dir=self.root)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump(self.data,f,ensure_ascii=False,separators=(',',':'));f.flush();os.fsync(f.fileno())
+            os.replace(name,self.file)
+        finally:
+            try:os.unlink(name)
+            except FileNotFoundError:pass
+    def change(self,k,v):
+        with self.lock:self.data[k]=v;self.save()
+    def list(self,k):
+        with self.lock:return tuple(self.data[k])
+    def toggle(self,p,remove=False):
+        with self.lock:
+            values=self.data['playlist'];s=str(p)
+            if remove:
+                if s in values:values.remove(s)
+            elif s not in values:values.append(s)
+            self.save()
+    def forget(self,p):
+        with self.lock:
+            for k in ('playlist','history'):self.data[k]=[v for v in self.data[k] if v!=str(p)]
+            self.data['resume'].pop(sha256(os.fsencode(str(p))).hexdigest(),None);self.save()
+    def move(self,p,delta):
+        with self.lock:
+            rows=self.data['playlist'];s=str(p)
+            if s in rows:
+                i=rows.index(s);j=i+delta
+                if 0<=j<len(rows):rows[i],rows[j]=rows[j],rows[i];self.save()
+    def played(self,p):
+        with self.lock:
+            s=str(p);items=self.data['history'];self.data['history']=[s]+[v for v in items if v!=s][:1999];self.save()
+    def resume(self,p,st):
+        with self.lock:
+            val=self.data['resume'].get(sha256(os.fsencode(str(p))).hexdigest())
+            if val and val[:2]==signature(st) and 0<val[2]<val[3]-30 and val[3]<=172800:return val[2],val[3]
+            return 0,0
+    def progress(self,p,st,pos,duration,stamp):
+        with self.lock:
+            k=sha256(os.fsencode(str(p))).hexdigest();r=self.data['resume'];old=r.get(k)
+            if old and old[4]>stamp:return
+            r[k]=signature(st)+[pos,duration,stamp]
+            if len(r)>2000:self.data['resume']=dict(sorted(r.items(),key=lambda x:x[1][4],reverse=True)[:2000])
+            self.save()
+
+class LocalController:
+    def __init__(self,source,root,storage=mounts):
+        self.source=source;self.state=LocalState(root);self.storage=storage;self.pages={};self.folder=None
+        from .local_music_library import MusicIndex
+        self.music=MusicIndex(root);self.groups={};self.tag_cache={}
+    def close(self):pass
+    def nav(self):
+        return (Item('local-storage','Úložiská','Interná pamäť, HDD, USB, SD a sieť'),Item('local-playlist','Playlist'),Item('local-music','Hudobná knižnica'),Item('local-history','História'),Item('local-search','Hľadať','V otvorenom adresári'),Item('local-settings','Nastavenia'))
+    def _page(self,ident,heading,rows,active,paths=None,folder=None,status='',replace_current=False):
+        page=Page(ident,label(heading),'Lokálne médiá',self.nav(),tuple(rows),active,label(status or str(len(rows))+' položiek'),replace_current=replace_current)
+        self.pages[id(page)]=(page,paths or {},folder)
+        if len(self.pages)>128:self.pages.pop(next(iter(self.pages)))
+        return page
+    def _storage(self,stop):
+        check(stop);self.folder=None;paths={};rows=[]
+        for p,title in self.storage():
+            ident=key('local-dir:',p);paths[ident]=p;rows.append(Item(ident,label(title),label(p),'DIR',details=(('Umiestnenie',label(p)),)))
+        return self._page('local:storage','Úložiská',rows,'local-storage',paths)
+    def open(self,stop):return self._storage(stop)
+    @staticmethod
+    def entry(p,st=None):
+        k=kind(p);ident=key('item:local:',p);ext=p.suffix[1:].upper() or 'SÚBOR'
+        if st is None:st=valid_file(p)
+        badge='AUD' if k=='audio' else 'M3U' if k=='playlist' else 'VID' if known_media(p) else 'SÚB'
+        size=(f'{st.st_size/1073741824:.2f} GB' if st.st_size>=1073741824 else f'{st.st_size/1048576:.1f} MB')
+        date=datetime.fromtimestamp(st.st_mtime).strftime('%d.%m.%Y %H:%M')
+        return Item(ident,label(p.name),ext+' · '+size,badge,details=(('Formát',ext),('Veľkosť',size),('Zmenené',date),('Adresár',label(p.parent))),contexts=('manage',) if k!='playlist' else ())
+    def _directory(self,p,stop,term='',replace_current=False,status=''):
+        check(stop);self.folder=p
+        dirs=[];files=[];paths={};native=set()
+        for ref in native_entries(p):
+            check(stop);native.add(ref.getPath())
+        # No recursive crawling. Directory access is on the existing worker.
+        try:
+            with os.scandir(p) as scan:
+                for e in scan:
+                    check(stop)
+                    if p==Path('/') and e.name in ('proc','sys','dev','run'):continue
+                    child=Path(e.path)
+                    try:
+                        if e.is_dir():
+                            if term and term.casefold() not in e.name.casefold():continue
+                            ident=key('local-dir:',child);paths[ident]=child
+                            dirs.append(Item(ident,label(e.name),'Adresár','DIR',details=(('Umiestnenie',label(child)),)))
+                        elif e.is_file() and visible_media(child,native) and (not term or term.casefold() in e.name.casefold()):
+                            row=self.entry(child,e.stat());paths[row.id]=child;files.append(row)
+                    except (OSError,ValueError,OverflowError):continue
+        except OSError:status='Adresár nie je dostupný'
+        rows=sorted(dirs,key=lambda x:x.title.casefold())+sorted(files,key=lambda x:x.title.casefold())
+        if not term:
+            rows.insert(0,Item('local-up','..','Nadradený adresár','DIR'))
+        return self._page('local:dir:'+key('',p),p.name or 'Interná pamäť',rows,'local-storage',paths,p,status=status,replace_current=replace_current)
+    def _listed(self,paths,active,stop,heading,folder=None,status='',replace_current=False):
+        rows=[];mapping={}
+        for path in paths:
+            check(stop);p=Path(path)
+            if kind(p) not in ('audio','vod') or p.suffix.lower() in HELPERS or re.search(r'(?i)\.(ts|trp)\.\d{3}$',p.name):continue
+            try:r=self.entry(p)
+            except (OSError,ValueError,OverflowError):continue
+            if r.id not in mapping:rows.append(r);mapping[r.id]=p
+        return self._page('local:'+active,heading,rows,active,mapping,folder,status,replace_current)
+    @staticmethod
+    def _read_playlist(p,stop):
+        from urllib.parse import urlsplit,unquote
+        st=valid_file(p)
+        if st.st_size>2*1024*1024:return ()
+        with p.open('rb') as f:raw=f.read(2*1024*1024+1)
+        if len(raw)>2*1024*1024:return ()
+        try:s=raw.decode('utf-8-sig')
+        except UnicodeDecodeError:s=raw.decode('cp1250',errors='replace')
+        if p.suffix.lower()=='.e2pls':
+            from enigma import eServiceReference
+            lines=[]
+            for line in s.splitlines():
+                if line.startswith('#SERVICE '):line=line[9:]
+                if not line or line.startswith('#'):continue
+                try:
+                    ref=eServiceReference(line.strip());address=ref.getPath()
+                    if isinstance(address,str) and address.startswith('/'):lines.append(address)
+                except (ValueError,TypeError,AttributeError):continue
+        elif p.suffix.lower()=='.pls':
+            lines=[m.group(1).strip() for l in s.splitlines() if (m:=re.match(r'^File\d+=(.*)$',l,re.I))]
+        else:lines=[l.strip() for l in s.splitlines() if l.strip() and not l.lstrip().startswith('#')]
+        result=[]
+        for l in lines:
+            check(stop)
+            if not l or any(ord(c)<32 for c in l):continue
+            # Only local file paths; never fetch URLs from playlist contents.
+            if l.startswith('file://'):
+                u=urlsplit(l)
+                if u.netloc not in ('','localhost') or u.query or u.fragment:continue
+                l=unquote(u.path)
+            elif '://' in l or l.startswith('//'):continue
+            q=Path(l);q=(p.parent/q if not q.is_absolute() else q)
+            if re.search(r'(?i)\.(ts|trp)\.\d{3}$',q.name):
+                q=q.with_suffix('')
+                if not q.is_file():continue
+            if q.suffix.lower() not in HELPERS and kind(q) in ('video','vod','audio'):result.append(q.resolve(strict=False))
+        return result
+    def _settings(self):
+        choice=self.state.data['player']
+        return self._page('local:settings','Nastavenia',[Item('local-player','Prehrávač','Automaticky – systémový podľa súboru' if choice==4097 else player_label(choice,available_players())),Item('local-online','Obaly a informácie z internetu','Áno' if self.state.data['online'] else 'Nie')],'local-settings',replace_current=True)
+    def _get(self,page,item):
+        record=self.pages.get(id(page))
+        if not record or record[0] is not page:raise ValueError('Stale local media page')
+        return record[1].get(item.id),record[2]
+    def request(self,page,item,origin,stop):
+        check(stop)
+        if origin=='menu':
+            if item.id=='local-storage':return self._storage(stop)
+            if item.id=='local-playlist':return self._listed(self.state.list('playlist'),item.id,stop,'Playlist')
+            if item.id=='local-music':return self._music_home()
+            if item.id=='local-history':return self._listed(self.state.list('history'),item.id,stop,'História')
+            if item.id=='local-search':return Action('search','Hľadať lokálne médiá')
+            if item.id=='local-settings':return self._settings()
+        p,folder=self._get(page,item)
+        if item.id=='local-up':
+            if folder is None or any(folder==root for root,_ in self.storage()):return self._storage(stop)
+            return self._directory(folder.parent,stop,replace_current=True)
+        if item.id=='local-online':
+            self.state.change('online',not self.state.data['online']);return self._settings()
+        if item.id.startswith('local-music:'):return self._music_request(page,item,stop)
+        if item.id=='local-player':
+            choices=available_players()
+            return self._page('local:players','Prehrávač',[Item('local-player:'+str(k),'4097 – Automaticky (natívny podľa súboru)' if k==4097 else v,'Aktívny' if k==self.state.data['player'] else '') for k,v in choices.items()],'local-settings')
+        if item.id.startswith('local-player:'):
+            v=int(item.id.split(':')[1])
+            if v not in available_players():raise ValueError('Player unavailable')
+            self.state.change('player',v);return self._settings()
+        if p is None:raise ValueError('Missing local selection')
+        if item.id.startswith('local-dir:'):return self._directory(p,stop)
+        if kind(p)=='playlist':return self._listed(self._read_playlist(p,stop),'local-storage',stop,p.name,p.parent)
+        # One OK starts the exact local file, with an immutable list to use
+        # for manual switching or sequential playlist playback.
+        record=self.pages[id(page)];mapping=dict(record[1])
+        rows=tuple(x for x in page.rows if x.id in mapping and kind(mapping[x.id]) in ('audio','vod'))
+        def load(ident,cancel):
+            if ident not in mapping:raise ValueError('Unknown file')
+            return self._action(mapping[ident],cancel)
+        selection=PlaybackSelection(page.heading,rows,item.id,load,lambda *a:(),auto_next=page.active_menu in ('local-playlist','local-music') or page.id=='local:local-storage')
+        return replace(load(item.id,stop),selection=selection)
+    def _action(self,p,stop):
+        check(stop);st=valid_file(p);typ=kind(p)
+        if typ not in ('audio','vod') or p.suffix.lower() in HELPERS or re.search(r'(?i)\.(ts|trp)\.\d{3}$',p.name):raise ValueError('Not playable')
+        pos,dur=self.state.resume(p,st);engine=self.state.data['player']
+        if engine not in available_players():engine=4097
+        return Action('play',label(p.name),MediaSource(str(p),typ,local_file=True,service_type=engine,mark=p.suffix[1:].upper()[:12],resume_position=pos,resume_duration=dur,on_progress=lambda a,b,c:self.state.progress(p,st,a,b,c),on_confirmed=lambda:self.state.played(p),artwork_loader=lambda cancel:self.artwork(p,cancel)))
+    def search(self,page,term,stop):
+        folder=self.folder
+        if folder is None:return self._page('local:search','Hľadať',(), 'local-storage',status='Najprv otvorte adresár')
+        return self._directory(folder,stop,term)
+    def context(self,page,item,key,stop):
+        p,folder=self._get(page,item)
+        if key!='manage' or p is None or kind(p) not in ('audio','vod') or p.suffix.lower() in HELPERS or re.search(r'(?i)\.(ts|trp)\.\d{3}$',p.name):raise ValueError('Invalid playlist action')
+        valid_file(p);remove=page.active_menu=='local-playlist'
+        self.state.toggle(p,remove)
+        if remove:return self._listed(self.state.list('playlist'),'local-playlist',stop,'Playlist',status='Odstránené z playlistu',replace_current=True)
+        return self._page(page.id,page.heading,page.rows,page.active_menu,self.pages[id(page)][1],folder,status='Pridané do playlistu',replace_current=True)
+    def _music_home(self,status=''):
+        rows=[Item('local-music:artists','Interpreti'),Item('local-music:albums','Albumy'),Item('local-music:tracks','Skladby',str(len(self.music.tracks))+' skladieb')]
+        if self.folder and self.folder!=Path('/'):rows.append(Item('local-music:add','Načítať otvorený adresár',label(self.folder)))
+        else:rows.append(Item('local-music:choose','Vyberte hudobný adresár v Úložiskách'))
+        if self.music.roots:rows.append(Item('local-music:refresh','Obnoviť knižnicu'))
+        return self._page('local:music','Hudobná knižnica',rows,'local-music',status=status)
+    def _music_request(self,page,item,stop):
+        action=item.id.split(':')[-1]
+        if action=='choose':return self._storage(stop)
+        if action=='add':
+            n=self.music.scan(self.folder,stop);return self._music_home(str(n)+' skladieb v knižnici')
+        if action=='refresh':
+            n=self.music.refresh(stop);return self._music_home(str(n)+' skladieb v knižnici')
+        if action=='tracks':return self._music_rows(tuple(self.music.tracks),'Skladby',stop)
+        if action in ('artists','albums'):
+            groups={}
+            for path,entry in self.music.tracks.items():
+                tags=entry.get('tags',{});artist=tags.get('albumartist') or tags.get('artist') or 'Neznámy interpret'
+                album=tags.get('album') or 'Neznámy album'
+                g=(artist,) if action=='artists' else (album,artist)
+                groups.setdefault(g,[]).append(path)
+            rows=[];mapping={}
+            for name,paths in sorted(groups.items(),key=lambda x:tuple(v.casefold() for v in x[0])):
+                ident='local-music:group:'+sha256(repr(name).encode()).hexdigest()[:20]
+                rows.append(Item(ident,label(name[0]),label((name[1]+' · ' if len(name)>1 else '')+str(len(paths))+' skladieb'),'AUD'))
+                mapping[ident]=(name,tuple(paths))
+            out=self._page('local:music:'+action,'Interpreti' if action=='artists' else 'Albumy',rows,'local-music')
+            self.groups[id(out)]=mapping;return out
+        if ':group:' in item.id:
+            name,paths=self.groups[id(page)][item.id]
+            return self._music_rows(paths,name[0],stop)
+        raise ValueError('Unknown music action')
+    def _music_rows(self,paths,heading,stop):
+        rows=[];mapping={}
+        for path in paths:
+            check(stop);p=Path(path)
+            try:r=self.entry(p)
+            except (OSError,ValueError,OverflowError):continue
+            t=self.music.tracks.get(str(p),{}).get('tags',{})
+            r=replace(r,title=label(t.get('title') or p.stem),subtitle=label(' · '.join(v for v in (t.get('artist'),t.get('album')) if v) or r.subtitle))
+            if r.id not in mapping:rows.append(r);mapping[r.id]=p
+        return self._page('local:music:items',heading,rows,'local-music',mapping)
+    def _tags(self,p,stop,extended=False):
+        from . import local_media_metadata as md
+        check(stop);st=valid_file(p);key=(str(p),st.st_size,st.st_mtime_ns,extended)
+        cached=self.tag_cache.get(key)
+        if cached is not None:return cached
+        tags,embedded=md.read_tags(p) if kind(p)=='audio' else ({},b'')
+        tags.update(md.recording_meta(p))
+        if extended and known_media(p):tags={**md.probe(p,stop),**{k:v for k,v in tags.items() if v}}
+        if not stop.is_set():
+            if len(self.tag_cache)>64:self.tag_cache.pop(next(iter(self.tag_cache)))
+            self.tag_cache[key]=(tags,embedded)
+        return tags,embedded
+    def _resolve_artwork(self,p,stop,tags,embedded,metadata=False):
+        # Single artwork selection for the right panel and the playback
+        # infobar. A player must not discard the remote cover or local frame
+        # merely because the file has no embedded audio tag or sidecar.
+        from . import local_media_metadata as md
+        art=md.art(p,stop,embedded);online={}
+        if (metadata or not art) and self.state.data['online'] and known_media(p) and not stop.is_set():
+            from .local_media_online import lookup
+            online,remote=lookup(p,kind(p),tags,stop)
+            if not art:art=remote
+        if not art and not stop.is_set() and kind(p)=='vod' and known_media(p) and p.suffix.lower() not in ('.iso','.img'):
+            art=md.thumbnail(p,stop)
+        return ('',{}) if stop.is_set() else (art,online)
+    def artwork(self,p,stop):
+        # Already called in the existing player artwork worker, never on
+        # the GUI thread. Use the same tags as preview for exact film matching.
+        tags,embedded=self._tags(p,stop,extended=True)
+        return self._resolve_artwork(p,stop,tags,embedded)[0]
+    def preview_row(self,page,item,stop):
+        from . import local_media_metadata as md
+        p,_=self._get(page,item)
+        if p is None or kind(p) not in ('audio','vod'):return item
+        tags,embedded=self._tags(p,stop,extended=True)
+        art,online=self._resolve_artwork(p,stop,tags,embedded,metadata=True)
+        tags={**online,**{k:v for k,v in tags.items() if v}}
+        if kind(p)=='audio':
+            info=[(k,label(tags[v])) for k,v in (('Umelec','artist'),('Album','album'),('Skladba','title'),('Rok','year'),('Žáner','genre')) if tags.get(v)]
+            info.extend((('Dĺžka',md.duration(tags.get('duration',''))),) if tags.get('duration') else ())
+            details=tuple((info+list(item.details))[:4])
+        else:
+            info=[(k,label(tags[v])) for k,v in (('Rozlíšenie','resolution'),('Video','video'),('Audio','audio'),('Rok','year')) if tags.get(v)]
+            if tags.get('duration'):info.append(('Dĺžka',md.duration(tags['duration'])))
+            if online.get('source'):info.insert(0,('Zdroj',online['source']))
+            details=tuple((info+list(item.details))[:4])
+        return replace(item,title=label(tags.get('title') or item.title),artwork=art,details=details,description=label(tags.get('description',''),1800))
+    def menu_options(self,page,item):
+        if item is None:return ()
+        p,_=self._get(page,item)
+        if p is None or not p.is_file():return ()
+        rows=[Item('local-info','Informácie o súbore')]
+        if kind(p)!='playlist':
+            rows.append(Item('local-playlist-toggle','Odstrániť z playlistu' if page.active_menu=='local-playlist' else 'Pridať do playlistu'))
+        if page.active_menu=='local-playlist':rows.extend((Item('local-playlist-up','Posunúť vyššie'),Item('local-playlist-down','Posunúť nižšie')))
+        rows.append(Item('local-delete','Zmazať médium aj pomocné súbory'))
+        return tuple(rows)
+    def perform(self,page,item,option,stop):
+        check(stop);p,folder=self._get(page,item)
+        if p is None or not p.is_file():raise ValueError('No selected media')
+        if option=='local-playlist-toggle':return self.context(page,item,'manage',stop)
+        if option in ('local-playlist-up','local-playlist-down'):
+            self.state.move(p,-1 if option.endswith('up') else 1);return self._listed(self.state.list('playlist'),'local-playlist',stop,'Playlist',replace_current=True)
+        if option=='local-info':
+            from . import local_media_metadata as md
+            t,_=self._tags(p,stop,extended=True)
+            lines=[p.name]+[_portal_tr(k)+': '+label(v) for k,v in item.details]
+            labels={'artist':'Umelec','album':'Album','title':'Titul','year':'Rok','genre':'Žáner','track':'Číslo skladby','video':'Video','audio':'Audio','resolution':'Rozlíšenie','description':'Popis'}
+            lines.extend(_portal_tr(k)+': '+label(t[v],1000) for v,k in labels.items() if t.get(v))
+            if t.get('duration'):lines.append(_portal_tr('Dĺžka')+': '+md.duration(t['duration']))
+            return Action('local_info','Informácie o súbore',tuple(lines))
+        if option=='local-delete':
+            from .model import LocalDelete
+            members=related_files(p)
+            if active_recording(p,members):raise ValueError('Médium sa práve nahráva')
+            files=tuple((q.name,identity(q.lstat())) for q in members)
+            return Action('local_delete',label(p.name),LocalDelete(item.id,files,directory_identity(p.parent.stat())))
+        raise ValueError('Unknown local option')
+    def delete_confirmed(self,page,request,stop):
+        row=next((x for x in page.rows if x.id==request.key),None)
+        if row is None:raise ValueError('Stale deletion')
+        p,folder=self._get(page,row)
+        if p is None or request.files[0][0]!=p.name:raise ValueError('Stale deletion')
+        check(stop)
+        fd=os.open(p.parent,os.O_RDONLY|os.O_DIRECTORY)
+        removed=0
+        try:
+            # Revalidate directory, exact current companion set, individual
+            # identities and active writers before deleting anything.
+            if directory_identity(os.fstat(fd))!=request.directory:raise ValueError('Úložisko sa zmenilo')
+            members=related_files(p)
+            if {q.name for q in members}!={name for name,_ in request.files}:raise ValueError('Skupina súborov sa zmenila')
+            if active_recording(p,members):raise ValueError('Médium sa práve nahráva')
+            check(stop)
+            for name,old in request.files:
+                if identity(os.stat(name,dir_fd=fd,follow_symlinks=False))!=old:raise ValueError('File changed after confirmation')
+            for name,_ in request.files:
+                try:os.unlink(name,dir_fd=fd);removed+=1
+                except OSError:break
+        finally:os.close(fd)
+        if removed:
+            self.state.forget(p);self.music.remove(p)
+        status='Odstránené súbory: %d / %d'%(removed,len(request.files))
+        if page.active_menu=='local-playlist':return self._listed(self.state.list('playlist'),'local-playlist',stop,'Playlist',status=status,replace_current=True)
+        if page.active_menu=='local-history':return self._listed(self.state.list('history'),'local-history',stop,'História',status=status,replace_current=True)
+        if page.active_menu=='local-music':
+            return self._music_rows(tuple(v for v in self.music.tracks if str(v)!=str(p)),page.heading,stop)
+        return self._directory(folder or p.parent,stop,replace_current=True,status=status)
